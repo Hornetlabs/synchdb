@@ -44,7 +44,6 @@ def replicate_truncate(pg_cursor, dbvendor, table, mapping=None, check_stats=Fal
         cleanup.enter_context(setting(pg_cursor, "synchdb.dbz_skipped_oeprations", "none"))
         cleanup.enter_context(setting(pg_cursor, "synchdb.letter_casing_strategy", "lowercase"))
         name = f"{getConnectorName(dbvendor)}_{table.lower()}"
-        # Quoting keeps the lowercase baseline lowercase on Oracle as well.
         source = f'`{table}`' if dbvendor == "mysql" else f'"{table}"'
         target = mapping or f"{db.lower()}.{table.lower()}"
         if "." not in target:
@@ -94,7 +93,9 @@ def replicate_truncate(pg_cursor, dbvendor, table, mapping=None, check_stats=Fal
 
 
 def test_truncate_replication(pg_cursor, dbvendor):
-    replicate_truncate(pg_cursor, dbvendor, "TRUNCATE_BASIC", check_stats=True)
+    # The snapshot row-count query uses an unquoted source table name.
+    table = "TRUNCATE_BASIC" if dbvendor in ("oracle", "oracle23ai", "olr") else "truncate_basic"
+    replicate_truncate(pg_cursor, dbvendor, table, check_stats=True)
 
 
 def test_truncate_lowercase_target(pg_cursor, dbvendor):

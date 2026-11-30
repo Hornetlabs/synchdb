@@ -1282,8 +1282,6 @@ parseOLRDDL(Jsonb * jb, Jsonb * payload, orascn * scn, orascn * c_scn, orascn * 
 		else if (IsA(stmt, TruncateStmt))
 		{
 			TruncateStmt *truncateStmt = (TruncateStmt *)stmt;
-			ListCell *objCell;
-			olrddl->type = DDL_TRUNCATE_TABLE;
 
 			/* we only expect one entry from this list */
 			if (list_length(truncateStmt->relations) > 1)
@@ -1295,18 +1293,10 @@ parseOLRDDL(Jsonb * jb, Jsonb * payload, orascn * scn, orascn * c_scn, orascn * 
 				goto end;
 			}
 
-			foreach (objCell, truncateStmt->relations)
-			{
-				RangeVar *rv = lfirst(objCell);
-				elog(DEBUG1, "truncate rv.relname %s", rv->relname);
-
-				/* replace table with the new value to be truncated */
-				if(table)
-				{
-					pfree(table);
-					table = pstrdup(rv->relname);
-				}
-			}
+			/* Use the same source object ID as OLR DML for the table mapping. */
+			olrddl->type = DDL_TRUNCATE_TABLE;
+			olrddl->id = psprintf("%s.%s.%s", db, schema, table);
+			goto end;
 		}
 		else
 		{
