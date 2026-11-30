@@ -2472,7 +2472,8 @@ fc_processOLRChangeEvent(void * event, SynchdbStatistics * myBatchStats,
 			return 0;
 		}
 
-		increment_connector_statistics(myBatchStats, STATS_DDL, 1);
+		if (!olrddl || olrddl->type != DDL_TRUNCATE_TABLE)
+			increment_connector_statistics(myBatchStats, STATS_DDL, 1);
     	if (!olrddl)
 		{
 			set_shm_connector_state(myConnectorId, STATE_SYNCING);
@@ -2518,6 +2519,12 @@ fc_processOLRChangeEvent(void * event, SynchdbStatistics * myBatchStats,
     		MemoryContextDelete(tempContext);
     		return -1;
     	}
+
+		if (olrddl->type == DDL_TRUNCATE_TABLE)
+		{
+			increment_connector_statistics(myBatchStats, STATS_DDL, 1);
+			increment_connector_statistics(myBatchStats, STATS_TRUNCATE, 1);
+		}
 
     	/* (5) record scn, c_scn and processing timestmaps */
     	olr_client_set_scns(scn, c_scn, c_idx);
