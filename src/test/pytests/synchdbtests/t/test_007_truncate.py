@@ -94,7 +94,7 @@ def replicate_truncate(pg_cursor, dbvendor, table, mapping=None, check_stats=Fal
 
 
 def test_truncate_replication(pg_cursor, dbvendor):
-    replicate_truncate(pg_cursor, dbvendor, "truncate_basic", check_stats=True)
+    replicate_truncate(pg_cursor, dbvendor, "TRUNCATE_BASIC", check_stats=True)
 
 
 def test_truncate_lowercase_target(pg_cursor, dbvendor):
