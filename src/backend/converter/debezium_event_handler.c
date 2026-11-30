@@ -2019,9 +2019,13 @@ fc_processDBZChangeEvent(const char * event, SynchdbStatistics * myBatchStats,
 			myBatchStats->genstats.stats_first_pg_ts = (tv.tv_sec * 1000) + (tv.tv_usec / 1000);
     	}
 
-    	/* increment DDLs only in CDC stage */
-    	if (!isInSnapshot)
-    		increment_connector_statistics(myBatchStats, STATS_DDL, 1);
+		/* increment DDLs only in CDC stage */
+		if (!isInSnapshot)
+		{
+			increment_connector_statistics(myBatchStats, STATS_DDL, 1);
+			if (isTruncate)
+				increment_connector_statistics(myBatchStats, STATS_TRUNCATE, 1);
+		}
 
     	/* increment snapshot table count only in initial snapshot stage */
     	if (isInSnapshot && dbzddl->type == DDL_CREATE_TABLE)
