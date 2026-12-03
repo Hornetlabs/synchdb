@@ -1282,17 +1282,6 @@ parseOLRDDL(Jsonb * jb, Jsonb * payload, orascn * scn, orascn * c_scn, orascn * 
 		else if (IsA(stmt, TruncateStmt))
 		{
 			TruncateStmt *truncateStmt = (TruncateStmt *)stmt;
-			ListCell *objCell;
-			olrddl->type = DDL_TRUNCATE_TABLE;
-
-			if (strstr(dbz_skipped_operations, "t"))
-			{
-				elog(WARNING, "truncate support is not enabled. Remove 't' from "
-						"dbz_skipped_operations GUC to support it");
-				destroyOLRDDL(olrddl);
-				olrddl = NULL;
-				goto end;
-			}
 
 			/* we only expect one entry from this list */
 			if (list_length(truncateStmt->relations) > 1)
@@ -1304,18 +1293,10 @@ parseOLRDDL(Jsonb * jb, Jsonb * payload, orascn * scn, orascn * c_scn, orascn * 
 				goto end;
 			}
 
-			foreach (objCell, truncateStmt->relations)
-			{
-				RangeVar *rv = lfirst(objCell);
-				elog(WARNING, "truncate rv.relname %s", rv->relname);
-
-				/* replace table with the new value to be truncated */
-				if(table)
-				{
-					pfree(table);
-					table = pstrdup(rv->relname);
-				}
-			}
+			/* Use the same source object ID as OLR DML for the table mapping. */
+			olrddl->type = DDL_TRUNCATE_TABLE;
+			olrddl->id = psprintf("%s.%s.%s", db, schema, table);
+			goto end;
 		}
 		else
 		{
@@ -2429,9 +2410,6 @@ fc_processOLRChangeEvent(void * event, SynchdbStatistics * myBatchStats,
 		PG_DDL * pgddl = NULL;
 		orascn scn = 0, c_scn = 0, c_idx = 0;
 
-		/* increment batch statistics */
-		increment_connector_statistics(myBatchStats, STATS_DDL, 1);
-
 		/* (1) make sure oracle parser is ready to use - todo move earlier */
 		if (synchdb_oracle_raw_parser == NULL)
 		{
@@ -2473,6 +2451,19 @@ fc_processOLRChangeEvent(void * event, SynchdbStatistics * myBatchStats,
 		/* (2) parse */
 		set_shm_connector_state(myConnectorId, STATE_PARSING);
 		olrddl = parseOLRDDL(jb, payload, &scn, &c_scn, &c_idx, isfirst, islast);
+		if (olrddl && olrddl->type == DDL_TRUNCATE_TABLE && strchr(dbz_skipped_operations, 't'))
+		{
+			/* A configured skip still advances the OLR checkpoint. */
+			olr_client_set_scns(scn, c_scn, c_idx);
+			*sendconfirm = true;
+			set_shm_connector_state(myConnectorId, STATE_SYNCING);
+			MemoryContextSwitchTo(oldContext);
+			MemoryContextDelete(tempContext);
+			return 0;
+		}
+
+		if (!olrddl || olrddl->type != DDL_TRUNCATE_TABLE)
+			increment_connector_statistics(myBatchStats, STATS_DDL, 1);
     	if (!olrddl)
 		{
 			set_shm_connector_state(myConnectorId, STATE_SYNCING);
@@ -2518,6 +2509,12 @@ fc_processOLRChangeEvent(void * event, SynchdbStatistics * myBatchStats,
     		MemoryContextDelete(tempContext);
     		return -1;
     	}
+
+		if (olrddl->type == DDL_TRUNCATE_TABLE)
+		{
+			increment_connector_statistics(myBatchStats, STATS_DDL, 1);
+			increment_connector_statistics(myBatchStats, STATS_TRUNCATE, 1);
+		}
 
     	/* (5) record scn, c_scn and processing timestmaps */
     	olr_client_set_scns(scn, c_scn, c_idx);

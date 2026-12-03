@@ -392,6 +392,54 @@ deriveLogicalMessage(Jsonb ** jb)
 	return 0;
 }
 
+/* Read and validate one component of the source table ID for TRUNCATE. */
+static char *
+truncateSourceName(Jsonb * source, const char * key)
+{
+	JsonbValue buffer;
+	JsonbValue *value = getKeyJsonValueFromContainer(&source->root, key, strlen(key), &buffer);
+
+	if (!value || value->type != jbvString || value->val.string.len == 0)
+		return NULL;
+	/* The DDL converter expects an unquoted, dot-separated source ID. */
+	if (memchr(value->val.string.val, '.', value->val.string.len) ||
+		memchr(value->val.string.val, '"', value->val.string.len))
+		return NULL;
+	return pnstrdup(value->val.string.val, value->val.string.len);
+}
+
+/* Build a DDL record from the source metadata of a Debezium TRUNCATE event. */
+static DBZ_DDL *
+parseDBZTruncate(Jsonb * jb, Jsonb * source, ConnectorType type, bool readTimestamps)
+{
+	char *db = truncateSourceName(source, "db");
+	char *table = truncateSourceName(source, "table");
+	char *schema = type == TYPE_MYSQL ? NULL : truncateSourceName(source, "schema");
+	DBZ_DDL *ddl;
+
+	if (!db || !table || (type != TYPE_MYSQL && !schema))
+	{
+		elog(WARNING, "invalid source table identity in Debezium TRUNCATE event");
+		return NULL;
+	}
+
+	ddl = palloc0(sizeof(DBZ_DDL));
+	ddl->type = DDL_TRUNCATE_TABLE;
+	ddl->id = schema ? psprintf("%s.%s.%s", db, schema, table) : psprintf("%s.%s", db, table);
+	if (readTimestamps)
+	{
+		StringInfoData timestamp;
+
+		initStringInfo(&timestamp);
+		if (!getPathElementString(jb, "payload.ts_ms", &timestamp, true))
+			ddl->dbz_ts_ms = strtoull(timestamp.data, NULL, 10);
+		if (!getPathElementString(jb, "payload.source.ts_ms", &timestamp, true))
+			ddl->src_ts_ms = strtoull(timestamp.data, NULL, 10);
+		pfree(timestamp.data);
+	}
+	return ddl;
+}
+
 /*
  * parseDBZDDL
  *
@@ -1676,6 +1724,7 @@ fc_processDBZChangeEvent(const char * event, SynchdbStatistics * myBatchStats,
 	ConnectorType type;
 	MemoryContext tempContext, oldContext;
 	bool islastsnapshot = false;
+	bool isTruncate = false;
 	int ret = -1;
 	struct timeval tv;
 	Datum datum_elems[2] = {CStringGetTextDatum("payload"), CStringGetTextDatum("source")};
@@ -1728,9 +1777,15 @@ fc_processDBZChangeEvent(const char * event, SynchdbStatistics * myBatchStats,
 		type = fc_get_connector_type(tmp);
 		pfree(tmp);
 
-		/* payload.source.snapshot - required */
+		/* Read the operation before snapshot metadata, which TRUNCATE can omit. */
+		ret = getPathElementString(jb, "payload.op", &strinfo, false);
+		isTruncate = !ret && strcmp(strinfo.data, "\"t\"") == 0;
+		remove_double_quotes(&strinfo);
+
 		v = getKeyJsonValueFromContainer(&source->root, "snapshot", strlen("snapshot"), &vbuf);
-		if (!v)
+		if (isTruncate)
+			tmp = pstrdup("false");
+		else if (!v || v->type != jbvString)
 		{
 			elog(WARNING, "malformed DML change request - no snapshot attribute specified");
 			increment_connector_statistics(myBatchStats, STATS_BAD_CHANGE_EVENT, 1);
@@ -1738,7 +1793,8 @@ fc_processDBZChangeEvent(const char * event, SynchdbStatistics * myBatchStats,
 	    	MemoryContextDelete(tempContext);
 			return -1;
 		}
-		tmp = pnstrdup(v->val.string.val, v->val.string.len);
+		else
+			tmp = pnstrdup(v->val.string.val, v->val.string.len);
 	    if (!strcmp(tmp, "true") || !strcmp(tmp, "last"))
 	    {
 			if (flag & CONNFLAG_SCHEMA_SYNC_MODE)
@@ -1889,13 +1945,8 @@ fc_processDBZChangeEvent(const char * event, SynchdbStatistics * myBatchStats,
 		}
     }
 
-    /* Check if it's a DDL or DML event */
-    ret = getPathElementString(jb, "payload.op", &strinfo, true);
-    /*
-     * if payload.op exists and value equals 'm' or the entire payload.op missing,
-     * then it is about DDL.
-     */
-    if ((!ret && strinfo.data && strinfo.data[0] == 'm') || ret)
+    /* Schema changes, logical DDL messages and TRUNCATE use DDL apply. */
+    if ((!ret && strinfo.data && strinfo.data[0] == 'm') || ret || isTruncate)
     {
         /* Process DDL event */
     	DBZ_DDL * dbzddl = NULL;
@@ -1910,7 +1961,10 @@ fc_processDBZChangeEvent(const char * event, SynchdbStatistics * myBatchStats,
 
     	/* (1) parse */
     	set_shm_connector_state(myConnectorId, STATE_PARSING);
-    	dbzddl = parseDBZDDL(jb, isfirst, islast, deriveMsg);
+		if (isTruncate)
+			dbzddl = parseDBZTruncate(jb, source, type, isfirst || islast);
+		else
+			dbzddl = parseDBZDDL(jb, isfirst, islast, deriveMsg);
     	if (!dbzddl)
     	{
     		set_shm_connector_state(myConnectorId, STATE_SYNCING);
@@ -1965,9 +2019,13 @@ fc_processDBZChangeEvent(const char * event, SynchdbStatistics * myBatchStats,
 			myBatchStats->genstats.stats_first_pg_ts = (tv.tv_sec * 1000) + (tv.tv_usec / 1000);
     	}
 
-    	/* increment DDLs only in CDC stage */
-    	if (!isInSnapshot)
-    		increment_connector_statistics(myBatchStats, STATS_DDL, 1);
+		/* increment DDLs only in CDC stage */
+		if (!isInSnapshot)
+		{
+			increment_connector_statistics(myBatchStats, STATS_DDL, 1);
+			if (isTruncate)
+				increment_connector_statistics(myBatchStats, STATS_TRUNCATE, 1);
+		}
 
     	/* increment snapshot table count only in initial snapshot stage */
     	if (isInSnapshot && dbzddl->type == DDL_CREATE_TABLE)

@@ -5702,9 +5702,7 @@ convert2PGDDL(DBZ_DDL * dbzddl, ConnectorType type)
 			}
 			else if (!schema && table)
 			{
-				/* table stays as table but no schema */
-				schema = pstrdup("public");
-				appendStringInfo(&strinfo, "TRUNCATE TABLE \"%s\";", table);
+				appendStringInfo(&strinfo, "TRUNCATE TABLE \"public\".\"%s\";", table);
 				pgddl->schema = pstrdup("public");
 				pgddl->tbname = pstrdup(table);
 			}
@@ -5712,10 +5710,10 @@ convert2PGDDL(DBZ_DDL * dbzddl, ConnectorType type)
 		else
 		{
 			char * idcopy = pstrdup(dbzddl->id);
-			splitIdString(idcopy, &db, &schema, &table, true);
 
-			/* we want to normalize according to letter casing strategy here */
+			/* Normalize the full ID before splitting it in place. */
 			fc_normalize_name(synchdb_letter_casing_strategy, idcopy, strlen(idcopy));
+			splitIdString(idcopy, &db, &schema, &table, true);
 
 			/* database and table must be present. schema is optional */
 			if (!db || !table)
