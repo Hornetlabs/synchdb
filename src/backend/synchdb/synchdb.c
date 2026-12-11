@@ -2019,7 +2019,7 @@ initialize_jvm(JMXConnectionInfo * jmx)
 	char jar_path[MAX_PATH_LENGTH] = {0};
 	const char *dbzpath = getenv("DBZ_ENGINE_DIR");
 	MemoryContext jvmContext, oldContext;
-	int ret, optcount = 0, i = 0;
+	int ret, optcount = 0;
 
 	/* Determine the path to the Debezium engine JAR file */
 	if (dbzpath)
@@ -2090,9 +2090,7 @@ initialize_jvm(JMXConnectionInfo * jmx)
 				jmx->jmx_exporter_port, jmx->jmx_exporter_conf);
 	}
 
-	elog(LOG, "Initialize JVM with %d options:", optcount);
-	for (i = 0; i < optcount; i++)
-		elog(LOG, "options[%d]=%s", i, options[i].optionString);
+	elog(LOG, "Initialize JVM with %d options", optcount);
 
 	vm_args.version = JNI_VERSION_10;
 	vm_args.nOptions = optcount;
@@ -4264,6 +4262,8 @@ get_shm_ora_compat(int connectorId)
 void
 _PG_init(void)
 {
+	synchdb_init_credentials();
+
 	DefineCustomIntVariable("synchdb.naptime",
 							"Duration between each data polling (in milliseconds).",
 							NULL,
@@ -5543,6 +5543,33 @@ synchdb_set_offset(PG_FUNCTION_ARGS)
 	PG_RETURN_INT32(0);
 }
 
+/* Bind ciphertext as bytea so neither passwords nor the master key enter SPI SQL. */
+static int
+write_conninfo(const char *sql, int nargs, Oid *types, Datum *values)
+{
+	char nulls[FUNC_MAX_ARGS];
+	int ret;
+
+	for (int i = 0; i < nargs; i++)
+		nulls[i] = types[i] == BYTEAOID && !DatumGetPointer(values[i]) ? 'n' : ' ';
+
+	if (SPI_connect() != SPI_OK_CONNECT)
+		elog(ERROR, "SPI_connect failed");
+	ret = SPI_execute_with_args(sql, nargs, types, values, nulls, false, 0);
+	if (ret != SPI_OK_INSERT && ret != SPI_OK_UPDATE)
+		elog(ERROR, "could not write connector configuration: %s", SPI_result_code_string(ret));
+	SPI_finish();
+	return 0;
+}
+
+static Datum
+encrypt_optional_password(const char *value)
+{
+	if (strcmp(value, "null") == 0)
+		return (Datum) 0;
+	return PointerGetDatum(synchdb_encrypt_password(value));
+}
+
 /*
  * synchdb_add_conninfo
  *
@@ -5552,20 +5579,21 @@ Datum
 synchdb_add_conninfo(PG_FUNCTION_ARGS)
 {
 	Name name = PG_GETARG_NAME(0);
-	text *hostname_text = PG_GETARG_TEXT_PP(1);
+	text *hostname_text = PG_GETARG_TEXT_P(1);
 	unsigned int port = PG_GETARG_UINT32(2);
-	text *user_text = PG_GETARG_TEXT_PP(3);
-	text *pwd_text = PG_GETARG_TEXT_PP(4);
-	text *src_db_text = PG_GETARG_TEXT_PP(5);
-	text *src_schema_text = PG_GETARG_TEXT_PP(6);
-	text *table_text = PG_GETARG_TEXT_PP(7);
-	text *snapshottable_text = PG_GETARG_TEXT_PP(8);
-	text *connector_text = PG_GETARG_TEXT_PP(9);
+	text *user_text = PG_GETARG_TEXT_P(3);
+	text *pwd_text = PG_GETARG_TEXT_P(4);
+	text *src_db_text = PG_GETARG_TEXT_P(5);
+	text *src_schema_text = PG_GETARG_TEXT_P(6);
+	text *table_text = PG_GETARG_TEXT_P(7);
+	text *snapshottable_text = PG_GETARG_TEXT_P(8);
+	text *connector_text = PG_GETARG_TEXT_P(9);
 	char *connector = NULL;
 
 	ConnectionInfo connInfo = {0};
-	StringInfoData strinfo;
-	initStringInfo(&strinfo);
+	Oid types[] = {TEXTOID, TEXTOID, INT4OID, TEXTOID, BYTEAOID, TEXTOID,
+				   TEXTOID, TEXTOID, TEXTOID, TEXTOID, TEXTOID};
+	Datum values[lengthof(types)];
 
 	strlcpy(connInfo.name, NameStr(*name), SYNCHDB_CONNINFO_NAME_SIZE);
 
@@ -5606,7 +5634,7 @@ synchdb_add_conninfo(PG_FUNCTION_ARGS)
 				 errmsg("password cannot be empty or longer than %d",
 						 SYNCHDB_CONNINFO_PASSWORD_SIZE)));
 	}
-	strlcpy(connInfo.pwd, text_to_cstring(pwd_text), SYNCHDB_CONNINFO_PASSWORD_SIZE);
+	strlcpy(connInfo.pwd, text_to_cstring(pwd_text), sizeof(connInfo.pwd));
 
 	if (VARSIZE(src_db_text) - VARHDRSZ == 0 ||
 			VARSIZE(src_db_text) - VARHDRSZ > SYNCHDB_CONNINFO_DB_NAME_SIZE)
@@ -5684,37 +5712,24 @@ synchdb_add_conninfo(PG_FUNCTION_ARGS)
 				 errmsg("schema cannot be null for creating a %s connector",
 						 connector)));
 
-	appendStringInfo(&strinfo, "INSERT INTO %s (name, isactive, data)"
-			" VALUES ('%s', %s, jsonb_build_object("
-			"'hostname', '%s', "
-			"'port', %d, "
-			"'user', '%s', "
-			"'pwd', pgp_sym_encrypt('%s', '%s'), "
-			"'srcdb', '%s', "
-			"'dstdb', '%s', "
-			"'srcschema', (CASE WHEN '%s' = 'null' THEN null ELSE '%s' END),  "
-			"'table', (CASE WHEN '%s' = 'null' THEN null ELSE '%s' END), "
-			"'snapshottable', (CASE WHEN '%s' = 'null' THEN null ELSE '%s' END), "
-			"'connector', '%s'));",
-			SYNCHDB_CONNINFO_TABLE,
-			connInfo.name,
-			"false",
-			connInfo.hostname,
-			connInfo.port,
-			connInfo.user,
-			connInfo.pwd,
-			SYNCHDB_SECRET,
-			connInfo.srcdb,
-			connInfo.dstdb,
-			connInfo.srcschema,
-			connInfo.srcschema,
-			connInfo.table,
-			connInfo.table,
-			connInfo.snapshottable,
-			connInfo.snapshottable,
-			connector);
-
-	PG_RETURN_INT32(ra_executeCommand(strinfo.data));
+	values[0] = CStringGetTextDatum(connInfo.name);
+	values[1] = CStringGetTextDatum(connInfo.hostname);
+	values[2] = Int32GetDatum(connInfo.port);
+	values[3] = CStringGetTextDatum(connInfo.user);
+	values[4] = PointerGetDatum(synchdb_encrypt_password(connInfo.pwd));
+	values[5] = CStringGetTextDatum(connInfo.srcdb);
+	values[6] = CStringGetTextDatum(connInfo.dstdb);
+	values[7] = CStringGetTextDatum(connInfo.srcschema);
+	values[8] = CStringGetTextDatum(connInfo.table);
+	values[9] = CStringGetTextDatum(connInfo.snapshottable);
+	values[10] = CStringGetTextDatum(connector);
+	PG_RETURN_INT32(write_conninfo(
+			"INSERT INTO " SYNCHDB_CONNINFO_TABLE " (name, isactive, data) "
+			"VALUES ($1, false, jsonb_build_object("
+			"'hostname', $2, 'port', $3, 'user', $4, 'pwd', $5, "
+			"'srcdb', $6, 'dstdb', $7, 'srcschema', nullif($8, 'null'), "
+			"'table', nullif($9, 'null'), 'snapshottable', nullif($10, 'null'), "
+			"'connector', $11))", lengthof(types), types, values));
 }
 
 /*
@@ -5981,14 +5996,14 @@ synchdb_add_extra_conninfo(PG_FUNCTION_ARGS)
 {
 	Name name = PG_GETARG_NAME(0);
 	Name sslmode = PG_GETARG_NAME(1);
-	text * ssl_keystore_text = PG_GETARG_TEXT_PP(2);
-	text * ssl_keystore_pass_text = PG_GETARG_TEXT_PP(3);
-	text * ssl_truststore_text = PG_GETARG_TEXT_PP(4);
-	text * ssl_truststore_pass_text = PG_GETARG_TEXT_PP(5);
+	text * ssl_keystore_text = PG_GETARG_TEXT_P(2);
+	text * ssl_keystore_pass_text = PG_GETARG_TEXT_P(3);
+	text * ssl_truststore_text = PG_GETARG_TEXT_P(4);
+	text * ssl_truststore_pass_text = PG_GETARG_TEXT_P(5);
 
 	ExtraConnectionInfo extraconninfo = {0};
-	StringInfoData strinfo;
-	initStringInfo(&strinfo);
+	Oid types[] = {TEXTOID, TEXTOID, TEXTOID, BYTEAOID, TEXTOID, BYTEAOID};
+	Datum values[lengthof(types)];
 
 	strlcpy(extraconninfo.ssl_mode, NameStr(*sslmode), SYNCHDB_CONNINFO_NAME_SIZE);
 
@@ -6003,14 +6018,14 @@ synchdb_add_extra_conninfo(PG_FUNCTION_ARGS)
 		strlcpy(extraconninfo.ssl_keystore, text_to_cstring(ssl_keystore_text), SYNCHDB_CONNINFO_KEYSTORE_SIZE);
 
 	if (VARSIZE(ssl_keystore_pass_text) - VARHDRSZ == 0)
-		strlcpy(extraconninfo.ssl_keystore_pass, "null", SYNCHDB_CONNINFO_PASSWORD_SIZE);
+		strlcpy(extraconninfo.ssl_keystore_pass, "null", sizeof(extraconninfo.ssl_keystore_pass));
 	else if (VARSIZE(ssl_keystore_pass_text) - VARHDRSZ > SYNCHDB_CONNINFO_PASSWORD_SIZE)
 		ereport(ERROR,
 				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
 				 errmsg("ssl_keystore_pass cannot be longer than %d",
 						 SYNCHDB_CONNINFO_PASSWORD_SIZE)));
 	else
-		strlcpy(extraconninfo.ssl_keystore_pass, text_to_cstring(ssl_keystore_pass_text), SYNCHDB_CONNINFO_PASSWORD_SIZE);
+		strlcpy(extraconninfo.ssl_keystore_pass, text_to_cstring(ssl_keystore_pass_text), sizeof(extraconninfo.ssl_keystore_pass));
 
 	if (VARSIZE(ssl_truststore_text) - VARHDRSZ == 0)
 		strlcpy(extraconninfo.ssl_truststore, "null", SYNCHDB_CONNINFO_KEYSTORE_SIZE);
@@ -6023,37 +6038,26 @@ synchdb_add_extra_conninfo(PG_FUNCTION_ARGS)
 		strlcpy(extraconninfo.ssl_truststore, text_to_cstring(ssl_truststore_text), SYNCHDB_CONNINFO_KEYSTORE_SIZE);
 
 	if (VARSIZE(ssl_truststore_pass_text) - VARHDRSZ == 0)
-		strlcpy(extraconninfo.ssl_truststore_pass, "null", SYNCHDB_CONNINFO_PASSWORD_SIZE);
+		strlcpy(extraconninfo.ssl_truststore_pass, "null", sizeof(extraconninfo.ssl_truststore_pass));
 	else if (VARSIZE(ssl_truststore_pass_text) - VARHDRSZ > SYNCHDB_CONNINFO_PASSWORD_SIZE)
 		ereport(ERROR,
 				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
 				 errmsg("ssl_truststore_pass cannot be longer than %d",
 						 SYNCHDB_CONNINFO_PASSWORD_SIZE)));
 	else
-		strlcpy(extraconninfo.ssl_truststore_pass, text_to_cstring(ssl_truststore_pass_text), SYNCHDB_CONNINFO_PASSWORD_SIZE);
+		strlcpy(extraconninfo.ssl_truststore_pass, text_to_cstring(ssl_truststore_pass_text), sizeof(extraconninfo.ssl_truststore_pass));
 
-	appendStringInfo(&strinfo, "UPDATE %s SET data = data || json_build_object("
-			"'ssl_mode', '%s', "
-			"'ssl_keystore',  (CASE WHEN '%s' = 'null' THEN null ELSE '%s' END), "
-			"'ssl_keystore_pass', (CASE WHEN '%s' = 'null' THEN null ELSE pgp_sym_encrypt('%s', '%s') END), "
-			"'ssl_truststore', (CASE WHEN '%s' = 'null' THEN null ELSE '%s' END), "
-			"'ssl_truststore_pass', (CASE WHEN '%s' = 'null' THEN null ELSE pgp_sym_encrypt('%s', '%s') END))::jsonb "
-			"WHERE name = '%s'",
-			SYNCHDB_CONNINFO_TABLE,
-			extraconninfo.ssl_mode,
-			extraconninfo.ssl_keystore,
-			extraconninfo.ssl_keystore,
-			extraconninfo.ssl_keystore_pass,
-			extraconninfo.ssl_keystore_pass,
-			SYNCHDB_SECRET,
-			extraconninfo.ssl_truststore,
-			extraconninfo.ssl_truststore,
-			extraconninfo.ssl_truststore_pass,
-			extraconninfo.ssl_truststore_pass,
-			SYNCHDB_SECRET,
-			NameStr(*name));
-
-	PG_RETURN_INT32(ra_executeCommand(strinfo.data));
+	values[0] = CStringGetTextDatum(NameStr(*name));
+	values[1] = CStringGetTextDatum(extraconninfo.ssl_mode);
+	values[2] = CStringGetTextDatum(extraconninfo.ssl_keystore);
+	values[3] = encrypt_optional_password(extraconninfo.ssl_keystore_pass);
+	values[4] = CStringGetTextDatum(extraconninfo.ssl_truststore);
+	values[5] = encrypt_optional_password(extraconninfo.ssl_truststore_pass);
+	PG_RETURN_INT32(write_conninfo(
+			"UPDATE " SYNCHDB_CONNINFO_TABLE " SET data = data || jsonb_build_object("
+			"'ssl_mode', $2, 'ssl_keystore', nullif($3, 'null'), 'ssl_keystore_pass', $4, "
+			"'ssl_truststore', nullif($5, 'null'), 'ssl_truststore_pass', $6) "
+			"WHERE name = $1", lengthof(types), types, values));
 }
 
 /*
@@ -6093,14 +6097,14 @@ Datum
 synchdb_add_fdw_conninfo(PG_FUNCTION_ARGS)
 {
 	Name name                   = PG_GETARG_NAME(0);
-	text *ssl_cert_text         = PG_GETARG_TEXT_PP(1);
-	text *ssl_key_text          = PG_GETARG_TEXT_PP(2);
-	text *ssl_rootcert_text     = PG_GETARG_TEXT_PP(3);
-	text *ssl_cipher_text       = PG_GETARG_TEXT_PP(4);
+	text *ssl_cert_text         = PG_GETARG_TEXT_P(1);
+	text *ssl_key_text          = PG_GETARG_TEXT_P(2);
+	text *ssl_rootcert_text     = PG_GETARG_TEXT_P(3);
+	text *ssl_cipher_text       = PG_GETARG_TEXT_P(4);
 
 	FdwConnectionInfo fdwssl = {0};
-	StringInfoData strinfo;
-	initStringInfo(&strinfo);
+	Oid types[] = {TEXTOID, TEXTOID, TEXTOID, TEXTOID, BYTEAOID};
+	Datum values[lengthof(types)];
 
 	if (VARSIZE(ssl_cert_text) - VARHDRSZ == 0)
 		strlcpy(fdwssl.ssl_cert, "null", SYNCHDB_CONNINFO_KEYSTORE_SIZE);
@@ -6133,29 +6137,25 @@ synchdb_add_fdw_conninfo(PG_FUNCTION_ARGS)
 		strlcpy(fdwssl.ssl_rootcert, text_to_cstring(ssl_rootcert_text), SYNCHDB_CONNINFO_KEYSTORE_SIZE);
 
 	if (VARSIZE(ssl_cipher_text) - VARHDRSZ == 0)
-		strlcpy(fdwssl.ssl_cipher, "null", SYNCHDB_CONNINFO_NAME_SIZE);
+		strlcpy(fdwssl.ssl_cipher, "null", sizeof(fdwssl.ssl_cipher));
 	else if (VARSIZE(ssl_cipher_text) - VARHDRSZ > SYNCHDB_CONNINFO_NAME_SIZE)
 		ereport(ERROR,
 				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
 				 errmsg("ssl_cipher cannot be longer than %d",
 						SYNCHDB_CONNINFO_NAME_SIZE)));
 	else
-		strlcpy(fdwssl.ssl_cipher, text_to_cstring(ssl_cipher_text), SYNCHDB_CONNINFO_NAME_SIZE);
+		strlcpy(fdwssl.ssl_cipher, text_to_cstring(ssl_cipher_text), sizeof(fdwssl.ssl_cipher));
 
-	appendStringInfo(&strinfo, "UPDATE %s SET data = data || json_build_object("
-			"'fdw_ssl_cert',     (CASE WHEN '%s' = 'null' THEN null ELSE '%s' END), "
-			"'fdw_ssl_key',      (CASE WHEN '%s' = 'null' THEN null ELSE '%s' END), "
-			"'fdw_ssl_rootcert', (CASE WHEN '%s' = 'null' THEN null ELSE '%s' END), "
-			"'fdw_ssl_cipher',   (CASE WHEN '%s' = 'null' THEN null ELSE pgp_sym_encrypt('%s', '%s') END))::jsonb "
-			"WHERE name = '%s'",
-			SYNCHDB_CONNINFO_TABLE,
-			fdwssl.ssl_cert, fdwssl.ssl_cert,
-			fdwssl.ssl_key, fdwssl.ssl_key,
-			fdwssl.ssl_rootcert, fdwssl.ssl_rootcert,
-			fdwssl.ssl_cipher, fdwssl.ssl_cipher, SYNCHDB_SECRET,
-			NameStr(*name));
-
-	PG_RETURN_INT32(ra_executeCommand(strinfo.data));
+	values[0] = CStringGetTextDatum(NameStr(*name));
+	values[1] = CStringGetTextDatum(fdwssl.ssl_cert);
+	values[2] = CStringGetTextDatum(fdwssl.ssl_key);
+	values[3] = CStringGetTextDatum(fdwssl.ssl_rootcert);
+	values[4] = encrypt_optional_password(fdwssl.ssl_cipher);
+	PG_RETURN_INT32(write_conninfo(
+			"UPDATE " SYNCHDB_CONNINFO_TABLE " SET data = data || jsonb_build_object("
+			"'fdw_ssl_cert', nullif($2, 'null'), 'fdw_ssl_key', nullif($3, 'null'), "
+			"'fdw_ssl_rootcert', nullif($4, 'null'), 'fdw_ssl_cipher', $5) "
+			"WHERE name = $1", lengthof(types), types, values));
 }
 
 /*
@@ -6192,26 +6192,27 @@ synchdb_add_jmx_conninfo(PG_FUNCTION_ARGS)
 	Name name = PG_GETARG_NAME(0);
 
 	/* jmx and rmi server addresses and ports (for jconsole and similar) */
-	text * jmx_listenaddr_text = PG_GETARG_TEXT_PP(1);
+	text * jmx_listenaddr_text = PG_GETARG_TEXT_P(1);
 	unsigned int jmx_port = PG_GETARG_UINT32(2);
-	text * jmx_rmiserver_text = PG_GETARG_TEXT_PP(3);
+	text * jmx_rmiserver_text = PG_GETARG_TEXT_P(3);
 	unsigned int jmx_rmiport = PG_GETARG_UINT32(4);
 
 	/* jmx authentication options */
 	bool jmx_authenticate = PG_GETARG_BOOL(5);
-	text * jmx_passwdfile_text = PG_GETARG_TEXT_PP(6);
-	text * jmx_accessfile_text = PG_GETARG_TEXT_PP(7);
+	text * jmx_passwdfile_text = PG_GETARG_TEXT_P(6);
+	text * jmx_accessfile_text = PG_GETARG_TEXT_P(7);
 
 	/* jmx ssl options */
 	bool jmx_ssl = PG_GETARG_BOOL(8);
-	text * jmx_keystore_text = PG_GETARG_TEXT_PP(9);
-	text * jmx_keystore_pass_text = PG_GETARG_TEXT_PP(10);
-	text * jmx_truststore_text = PG_GETARG_TEXT_PP(11);
-	text * jmx_truststore_pass_text = PG_GETARG_TEXT_PP(12);
+	text * jmx_keystore_text = PG_GETARG_TEXT_P(9);
+	text * jmx_keystore_pass_text = PG_GETARG_TEXT_P(10);
+	text * jmx_truststore_text = PG_GETARG_TEXT_P(11);
+	text * jmx_truststore_pass_text = PG_GETARG_TEXT_P(12);
 
 	JMXConnectionInfo jmxconninfo = {0};
-	StringInfoData strinfo;
-	initStringInfo(&strinfo);
+	Oid types[] = {TEXTOID, TEXTOID, INT4OID, TEXTOID, INT4OID, BOOLOID, TEXTOID,
+				   TEXTOID, BOOLOID, TEXTOID, BYTEAOID, TEXTOID, BYTEAOID};
+	Datum values[lengthof(types)];
 
 	if (VARSIZE(jmx_listenaddr_text) - VARHDRSZ == 0 ||
 			VARSIZE(jmx_listenaddr_text) - VARHDRSZ > SYNCHDB_CONNINFO_HOSTNAME_SIZE)
@@ -6292,14 +6293,14 @@ synchdb_add_jmx_conninfo(PG_FUNCTION_ARGS)
 			strlcpy(jmxconninfo.jmx_ssl_keystore, text_to_cstring(jmx_keystore_text), SYNCHDB_CONNINFO_KEYSTORE_SIZE);
 
 		if (VARSIZE(jmx_keystore_pass_text) - VARHDRSZ == 0)
-			strlcpy(jmxconninfo.jmx_ssl_keystore_pass, "null", SYNCHDB_CONNINFO_PASSWORD_SIZE);
+			strlcpy(jmxconninfo.jmx_ssl_keystore_pass, "null", sizeof(jmxconninfo.jmx_ssl_keystore_pass));
 		else if (VARSIZE(jmx_keystore_pass_text) - VARHDRSZ > SYNCHDB_CONNINFO_PASSWORD_SIZE)
 			ereport(ERROR,
 					(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
 					 errmsg("ssl_keystore_pass cannot be longer than %d",
 							 SYNCHDB_CONNINFO_PASSWORD_SIZE)));
 		else
-			strlcpy(jmxconninfo.jmx_ssl_keystore_pass, text_to_cstring(jmx_keystore_pass_text), SYNCHDB_CONNINFO_PASSWORD_SIZE);
+			strlcpy(jmxconninfo.jmx_ssl_keystore_pass, text_to_cstring(jmx_keystore_pass_text), sizeof(jmxconninfo.jmx_ssl_keystore_pass));
 
 		if (VARSIZE(jmx_truststore_text) - VARHDRSZ == 0)
 			strlcpy(jmxconninfo.jmx_ssl_truststore, "null", SYNCHDB_CONNINFO_KEYSTORE_SIZE);
@@ -6312,61 +6313,44 @@ synchdb_add_jmx_conninfo(PG_FUNCTION_ARGS)
 			strlcpy(jmxconninfo.jmx_ssl_truststore, text_to_cstring(jmx_truststore_text), SYNCHDB_CONNINFO_KEYSTORE_SIZE);
 
 		if (VARSIZE(jmx_truststore_pass_text) - VARHDRSZ == 0)
-			strlcpy(jmxconninfo.jmx_ssl_truststore_pass, "null", SYNCHDB_CONNINFO_PASSWORD_SIZE);
+			strlcpy(jmxconninfo.jmx_ssl_truststore_pass, "null", sizeof(jmxconninfo.jmx_ssl_truststore_pass));
 		else if (VARSIZE(jmx_truststore_pass_text) - VARHDRSZ > SYNCHDB_CONNINFO_PASSWORD_SIZE)
 			ereport(ERROR,
 					(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
 					 errmsg("ssl_truststore_pass cannot be longer than %d",
 							 SYNCHDB_CONNINFO_PASSWORD_SIZE)));
 		else
-			strlcpy(jmxconninfo.jmx_ssl_truststore_pass, text_to_cstring(jmx_truststore_pass_text), SYNCHDB_CONNINFO_PASSWORD_SIZE);
+			strlcpy(jmxconninfo.jmx_ssl_truststore_pass, text_to_cstring(jmx_truststore_pass_text), sizeof(jmxconninfo.jmx_ssl_truststore_pass));
 	}
 	else
 	{
 		strlcpy(jmxconninfo.jmx_ssl_keystore, "null", SYNCHDB_CONNINFO_KEYSTORE_SIZE);
-		strlcpy(jmxconninfo.jmx_ssl_keystore_pass, "null", SYNCHDB_CONNINFO_PASSWORD_SIZE);
+		strlcpy(jmxconninfo.jmx_ssl_keystore_pass, "null", sizeof(jmxconninfo.jmx_ssl_keystore_pass));
 		strlcpy(jmxconninfo.jmx_ssl_truststore, "null", SYNCHDB_CONNINFO_KEYSTORE_SIZE);
-		strlcpy(jmxconninfo.jmx_ssl_truststore_pass, "null", SYNCHDB_CONNINFO_PASSWORD_SIZE);
+		strlcpy(jmxconninfo.jmx_ssl_truststore_pass, "null", sizeof(jmxconninfo.jmx_ssl_truststore_pass));
 	}
 
-	appendStringInfo(&strinfo, "UPDATE %s SET data = data || json_build_object("
-			"'jmx_listenaddr', '%s', "
-			"'jmx_port', %u, "
-			"'jmx_rmi_address', '%s', "
-			"'jmx_rmi_port', %u, "
-			"'jmx_auth', %s, "
-			"'jmx_auth_passwdfile', (CASE WHEN '%s' = 'null' THEN null ELSE '%s' END), "
-			"'jmx_auth_accessfile', (CASE WHEN '%s' = 'null' THEN null ELSE '%s' END), "
-			"'jmx_ssl', %s, "
-			"'jmx_ssl_keystore', (CASE WHEN '%s' = 'null' THEN null ELSE '%s' END), "
-			"'jmx_ssl_keystore_pass', (CASE WHEN '%s' = 'null' THEN null ELSE pgp_sym_encrypt('%s', '%s') END), "
-			"'jmx_ssl_truststore', (CASE WHEN '%s' = 'null' THEN null ELSE '%s' END), "
-			"'jmx_ssl_truststore_pass', (CASE WHEN '%s' = 'null' THEN null ELSE pgp_sym_encrypt('%s', '%s') END))::jsonb "
-			"WHERE name = '%s'",
-			SYNCHDB_CONNINFO_TABLE,
-			jmxconninfo.jmx_listenaddr,
-			jmxconninfo.jmx_port,
-			jmxconninfo.jmx_rmiserveraddr,
-			jmxconninfo.jmx_rmiport,
-			jmxconninfo.jmx_auth ? "true" : "false",
-			jmxconninfo.jmx_auth_passwdfile,
-			jmxconninfo.jmx_auth_passwdfile,
-			jmxconninfo.jmx_auth_accessfile,
-			jmxconninfo.jmx_auth_accessfile,
-			jmxconninfo.jmx_ssl ? "true" : "false",
-			jmxconninfo.jmx_ssl_keystore,
-			jmxconninfo.jmx_ssl_keystore,
-			jmxconninfo.jmx_ssl_keystore_pass,
-			jmxconninfo.jmx_ssl_keystore_pass,
-			SYNCHDB_SECRET,
-			jmxconninfo.jmx_ssl_truststore,
-			jmxconninfo.jmx_ssl_truststore,
-			jmxconninfo.jmx_ssl_truststore_pass,
-			jmxconninfo.jmx_ssl_truststore_pass,
-			SYNCHDB_SECRET,
-			NameStr(*name));
-
-	PG_RETURN_INT32(ra_executeCommand(strinfo.data));
+	values[0] = CStringGetTextDatum(NameStr(*name));
+	values[1] = CStringGetTextDatum(jmxconninfo.jmx_listenaddr);
+	values[2] = Int32GetDatum(jmxconninfo.jmx_port);
+	values[3] = CStringGetTextDatum(jmxconninfo.jmx_rmiserveraddr);
+	values[4] = Int32GetDatum(jmxconninfo.jmx_rmiport);
+	values[5] = BoolGetDatum(jmxconninfo.jmx_auth);
+	values[6] = CStringGetTextDatum(jmxconninfo.jmx_auth_passwdfile);
+	values[7] = CStringGetTextDatum(jmxconninfo.jmx_auth_accessfile);
+	values[8] = BoolGetDatum(jmxconninfo.jmx_ssl);
+	values[9] = CStringGetTextDatum(jmxconninfo.jmx_ssl_keystore);
+	values[10] = encrypt_optional_password(jmxconninfo.jmx_ssl_keystore_pass);
+	values[11] = CStringGetTextDatum(jmxconninfo.jmx_ssl_truststore);
+	values[12] = encrypt_optional_password(jmxconninfo.jmx_ssl_truststore_pass);
+	PG_RETURN_INT32(write_conninfo(
+			"UPDATE " SYNCHDB_CONNINFO_TABLE " SET data = data || jsonb_build_object("
+			"'jmx_listenaddr', $2, 'jmx_port', $3, 'jmx_rmi_address', $4, 'jmx_rmi_port', $5, "
+			"'jmx_auth', $6, 'jmx_auth_passwdfile', nullif($7, 'null'), "
+			"'jmx_auth_accessfile', nullif($8, 'null'), 'jmx_ssl', $9, "
+			"'jmx_ssl_keystore', nullif($10, 'null'), 'jmx_ssl_keystore_pass', $11, "
+			"'jmx_ssl_truststore', nullif($12, 'null'), 'jmx_ssl_truststore_pass', $13) "
+			"WHERE name = $1", lengthof(types), types, values));
 }
 
 /*

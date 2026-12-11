@@ -128,7 +128,7 @@ sudo ldconfig
 
 ### **預設 SynchDB 建置 - 支援 MySQL、SQL Server 和 Oracle 連接器**
 
-如果您已安裝 PostgreSQL，則可以使用 PGXS 建置並安裝預設 SynchDB。請注意，您的 PostgreSQL 安裝必須包含 SynchDB 所需的 pgcrypto 插件。
+如果您已安裝 PostgreSQL，則可以使用 PGXS 建置並安裝預設 SynchDB。建置前請安裝 OpenSSL 開發標頭檔及 libcrypto（Debian 或 Ubuntu 套件為 `libssl-dev`）。
 
 ```sh
 USE_PGXS=1 make PG_CONFIG=$(which pg_config)
@@ -168,22 +168,11 @@ git clone https://github.com/Hornetlabs/synchdb.git
 
 您可以按照[此處](https://www.postgresql.org/docs/current/install-make.html)中所述的標準建置和安裝流程完成此操作。
 
-**警告**：SynchDB 依賴 pgcrypto 來加密和解密敏感的存取資訊。請確保 PostgreSQL 已建置並啟用 SSL 支援。
-
 ```sh linenums="1"
 cd /home/$USER/postgres
 ./configure --with-ssl=openssl --enable-cassert
 make
 sudo make install
-```
-
-建置所需的 pgcrypto 擴展
-
-```sh linenums="1"
-cd /home/$USER/postgres/contrib/pgcrypto
-make
-sudo make install
-
 ```
 
 #### 建置 SynchDB 並新增 Openlog Replicator 連接器支持

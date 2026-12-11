@@ -127,7 +127,7 @@ The following software is required to build and run SynchDB. The versions listed
 
 ### **Default SynchDB Build - Support MySQL, SQLServer and Oracle Connectors**
 
-If you already have PostgreSQL installed, you can build and install Default SynchDB with PGXS. Please note that your PostgreSQL installation must have pgcrypto extension as required by SynchDB.
+If you already have PostgreSQL installed, you can build and install Default SynchDB with PGXS. Install the OpenSSL development headers and libcrypto before building (on Debian or Ubuntu, install `libssl-dev`).
 
 ```sh
 USE_PGXS=1 make PG_CONFIG=$(which pg_config)
@@ -161,18 +161,9 @@ git clone https://github.com/Hornetlabs/synchdb.git
 
 This can be done by following the standard build and install procedure as described [here](https://www.postgresql.org/docs/current/install-make.html) 
 
-**Warning**: SynchDB depends on pgcrypto to encrypt and decrypt sensitive access information. Please ensure PostgreSQL is built with SSL support.
-
 ```sh linenums="1"
 cd /home/$USER/postgres
 ./configure --with-ssl=openssl --enable-cassert
-make
-sudo make install
-```
-
-Build the required pgcrypto extension
-```sh linenums="1"
-cd /home/$USER/postgres/contrib/pgcrypto
 make
 sudo make install
 ```

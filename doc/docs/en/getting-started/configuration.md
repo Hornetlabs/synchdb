@@ -7,6 +7,7 @@ SynchDB supports the following GUC variables in postgresql.conf. These are commo
 
 | GUC Variable| Type | Default Value | Description |
 |-|-|-|-|
+| synchdb.master_key_file | string | empty | Path to a single-line credential key file owned by the PostgreSQL service account with mode 0600. Reload PostgreSQL after setting the path. An empty setting uses the publicly known legacy passphrase. |
 | synchdb.naptime | integer | 100 | The delay in milliseconds between each data polling from Debezium runner engine |
 | synchdb.dml_use_spi | boolean | false | Option to use SPI to handle DML operations |
 | synchdb.synchdb_auto_launcher | boolean | true | Option to automatically launch active SynchDB connector workers. This option only works when SynchDB is included in `shared_preload_library` GUC option |

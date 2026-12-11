@@ -1,6 +1,6 @@
 # Extension SQL sources
 
-Edit the SQL files in this directory. The root `synchdb--1.0.sql` is a generated
+Edit the SQL files in this directory. The root `synchdb--1.1.sql` is a generated
 installation script, built by `make` and installed by `make install`. It is not
 maintained separately or checked into version control.
 
@@ -33,13 +33,13 @@ explicitly instead of relying on directory or wildcard ordering.
 To regenerate only the installation script in a PostgreSQL source tree:
 
 ```sh
-make synchdb--1.0.sql
+make synchdb--1.1.sql
 ```
 
 For a standalone PGXS build:
 
 ```sh
-make USE_PGXS=1 PG_CONFIG=/path/to/pg_config synchdb--1.0.sql
+make USE_PGXS=1 PG_CONFIG=/path/to/pg_config synchdb--1.1.sql
 ```
 
 Use `synchdb_materialize_metadata` and `synchdb_create_stage_fts` in new code.
@@ -49,6 +49,5 @@ and defaults. Historical default schema and server names are intentionally
 unchanged, including on the new entry points.
 
 Installing the generated file does not change functions in databases where the
-extension is already installed. Changes for an existing released version still
-need an extension upgrade script; splitting source files does not replace that
-mechanism.
+extension is already installed. The 1.0 to 1.1 upgrade reuses `fdw/prepare.sql`
+to install the credential reader and update FDW preparation in place.

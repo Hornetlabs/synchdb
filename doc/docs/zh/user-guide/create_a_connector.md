@@ -35,8 +35,6 @@ SynchDb 支持以下连接器类型：
 
 ## **检查已创建的连接器**
 
-已创建的连接器显示在 `synchdb_conninfo` 表中。我们可以查看其内容并根据需要进行修改。请注意，用户凭证的密码由 pgcrypto 使用只有 synchdb 知道的密钥加密。因此，请勿直接修改密码字段，因为如果被篡改，可能会被错误解密。以下是示例输出：
-
 ```sql
 postgres=# \x
 Expanded display is on.

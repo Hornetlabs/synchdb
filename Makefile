@@ -3,7 +3,7 @@
 MODULE_big = synchdb
 
 EXTENSION = synchdb
-DATA_built = synchdb--1.0.sql
+DATA_built = synchdb--1.1.sql synchdb--1.0--1.1.sql
 
 # Keep the original SQL definition order.  These are the sources for the
 # generated extension installation script; do not edit that script directly.
@@ -25,17 +25,18 @@ SQL_SOURCES = src/sql/core.sql \
               src/sql/fdw/types.sql \
               src/sql/fdw/compat.sql
 
-EXTRA_CLEAN += synchdb--1.0.sql.tmp
+EXTRA_CLEAN += $(addsuffix .tmp,$(DATA_built))
 PGFILEDESC = "synchdb - allows logical replication with heterogeneous databases"
 
 REGRESS = synchdb
-REGRESS_OPTS = --inputdir=./src/test/regress --outputdir=./src/test/regress/results --load-extension=pgcrypto
+REGRESS_OPTS = --inputdir=./src/test/regress --outputdir=./src/test/regress/results
 
 # flag to build with native openlog replicator connector support
 WITH_OLR ?= 0
 
 OBJS = src/backend/synchdb/synchdb.o \
        src/backend/synchdb/source_lock.o \
+       src/backend/synchdb/credentials.o \
        src/backend/converter/format_converter.o \
        src/backend/converter/debezium_event_handler.o \
        src/backend/executor/replication_agent.o
@@ -70,6 +71,7 @@ JDK_LIB_PATH := $(JDK_HOME_PATH)/lib/server
 PG_CFLAGS = -I$(JDK_INCLUDE_PATH) -I$(JDK_INCLUDE_PATH_OS) -I./src/include -I${PROTOBUF_C_INCLUDE_DIR}
 PG_CPPFLAGS = -I$(JDK_INCLUDE_PATH) -I$(JDK_INCLUDE_PATH_OS) -I./src/include -I${PROTOBUF_C_INCLUDE_DIR}
 PG_LDFLAGS = -L$(JDK_LIB_PATH) -ljvm
+SHLIB_LINK += -lcrypto
 
 
 ifeq ($(WITH_OLR),1)
@@ -96,10 +98,13 @@ include $(top_srcdir)/contrib/contrib-global.mk
 PG_MAJOR := $(MAJORVERSION)
 endif
 
-synchdb--1.0.sql: $(addprefix $(srcdir)/, $(SQL_SOURCES)) $(srcdir)/Makefile
+synchdb--1.1.sql: $(addprefix $(srcdir)/, $(SQL_SOURCES)) $(srcdir)/Makefile
 	cat $(addprefix $(srcdir)/, $(SQL_SOURCES)) > $@.tmp
 	mv $@.tmp $@
 
+synchdb--1.0--1.1.sql: $(srcdir)/src/sql/fdw/prepare.sql
+	cp $< $@.tmp
+	mv $@.tmp $@
 
 check_protobufc:
 	@echo "Checking protobuf-c installation"

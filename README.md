@@ -47,7 +47,7 @@ The following software is required to build and run SynchDB. The versions listed
 
 ### Default SynchDB Build - Support MySQL, SQLServer and Oracle Connectors
 
-If you already have PostgreSQL installed, you can build and install Default SynchDB with PGXS. Please note that your PostgreSQL installation must have pgcrypto extension as required by SynchDB.
+If you already have PostgreSQL installed, you can build and install Default SynchDB with PGXS. Install the OpenSSL development headers and libcrypto before building (on Debian or Ubuntu, install `libssl-dev`).
 
 ``` BASH
 USE_PGXS=1 make PG_CONFIG=$(which pg_config)
@@ -86,14 +86,6 @@ cd /home/$USER/postgres
 make
 sudo make install
 
-```
-
-**Build pgcrypto as required by SynchDB**
-
-``` BASH
-cd /home/$USER/postgres/contrib/pgcrypto
-make
-sudo make install
 ```
 
 **Build SynchDB with Additional Openlog Replicator Connector Support**
@@ -171,8 +163,43 @@ Refer to the quick start guide [here](https://docs.synchdb.com/getting-started/q
 
 Install SynchDB extension.
 ``` SQL
-CREATE EXTENSION synchdb CASCADE;
+CREATE EXTENSION synchdb;
 ```
+
+When upgrading an existing installation, install the new files, restart PostgreSQL if SynchDB is preloaded, and run `ALTER EXTENSION synchdb UPDATE TO '1.1';` in each database.
+
+### Connector credential key
+
+Set `synchdb.master_key_file` in `postgresql.conf` to a single-line passphrase file owned by the PostgreSQL service account with mode 0600. To generate a key, run the following as that account in a private directory using a new filename.
+
+```sh
+(umask 077 && openssl rand -hex 32 > synchdb.key)
+```
+
+```ini
+synchdb.master_key_file = '/path/to/synchdb.key'
+```
+
+Reload PostgreSQL before creating connectors. An empty setting uses the publicly known legacy passphrase so existing credentials remain readable after upgrade. SynchDB reads and writes the default OpenPGP format used by `pgp_sym_encrypt(text, text)` for connector credentials up to 128 bytes. [PostgreSQL PGP encryption functions](https://www.postgresql.org/docs/18/pgcrypto.html#PGCRYPTO-PGP-ENC-FUNCS)
+
+Back up a custom key separately. To switch keys, stop the connectors and credential writes, configure the new key file, and reload PostgreSQL. In each database, the extension owner can re-encrypt the six stored fields in one statement using the previous key file.
+
+```sql
+WITH previous_key AS MATERIALIZED (
+    SELECT rtrim(pg_read_file('/path/to/previous.key'), E'\r\n') AS passphrase
+)
+UPDATE synchdb_conninfo AS c
+SET data = c.data || COALESCE((
+    SELECT jsonb_object_agg(field, synchdb_encrypt_credential(
+               synchdb_decrypt_credential((c.data->>field)::bytea, previous_key.passphrase)))
+    FROM unnest(ARRAY['pwd', 'ssl_keystore_pass', 'ssl_truststore_pass',
+                      'jmx_ssl_keystore_pass', 'jmx_ssl_truststore_pass', 'fdw_ssl_cipher']) AS field
+    WHERE c.data ? field
+), '{}'::jsonb)
+FROM previous_key;
+```
+
+Restart the connectors after the update commits. Direct FDW preparation runs with the caller's permissions. Only trusted credential administrators should receive execution rights on the credential functions.
 
 ### Create a Connector
 A connector represents the details to connect to a remote heterogeneous database and describes what tables to replicate from. It can be created with `synchdb_add_conninfo()` function.

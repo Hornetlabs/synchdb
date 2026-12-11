@@ -54,13 +54,24 @@ $$;
 
 /* added for oracle_fdw based initial snapshot */
 
+CREATE FUNCTION synchdb_encrypt_credential(text) RETURNS bytea
+AS 'MODULE_PATHNAME', 'synchdb_encrypt_credential'
+LANGUAGE C VOLATILE STRICT;
+
+CREATE FUNCTION synchdb_decrypt_credential(bytea, text DEFAULT NULL) RETURNS text
+AS 'MODULE_PATHNAME', 'synchdb_decrypt_credential'
+LANGUAGE C STABLE;
+
+REVOKE ALL ON FUNCTION synchdb_encrypt_credential(text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION synchdb_decrypt_credential(bytea, text) FROM PUBLIC;
+
 CREATE OR REPLACE FUNCTION synchdb_prepare_initial_snapshot(
     p_connector_name name,
-    p_master_key     text DEFAULT NULL      -- prefer supplying via GUC or parameter, not hardcoding
+    p_master_key     text DEFAULT NULL      -- NULL uses the server's credential key
 )
 RETURNS text
 LANGUAGE plpgsql
-SECURITY DEFINER
+SECURITY INVOKER
 AS $$
 DECLARE
 	v_connector   text;      -- 'oracle' | 'olr' | 'mysql' | 'postgres' | 'sqlserver' (lowercased)
@@ -72,7 +83,6 @@ DECLARE
     v_pwd         text;   -- decrypted password
     v_server      text;
     v_dbserver    text;   -- oracle_fdw "dbserver" option, e.g. //host:1521/SERVICE
-    v_key         text;
     v_ssl_mode    text;   -- ssl_mode for postgres_fdw (from extra conninfo)
     v_ssl_cert    text;   -- FDW client certificate file path
     v_ssl_key     text;   -- FDW client private key file path
@@ -80,7 +90,7 @@ DECLARE
     v_ssl_cipher  text;   -- SSL cipher list (mysql_fdw only)
 BEGIN
     ----------------------------------------------------------------------
-    -- 0) Fetch connector type and ensure we have a master key
+    -- 0) Fetch connector type
     ----------------------------------------------------------------------
     SELECT lower(data->>'connector')
       INTO v_connector
@@ -91,13 +101,8 @@ BEGIN
         RAISE EXCEPTION 'synchdb_conninfo[%]: data->>connector is missing/empty', p_connector_name;
     END IF;
 	
-	v_key := p_master_key;
-    IF v_key IS NULL OR v_key = '' THEN
-        RAISE EXCEPTION 'Master key not provided.';
-    END IF;
-
     ----------------------------------------------------------------------
-    -- 1) Ensure required extensions exist (oracle_fdw and pgcrypto)
+    -- 1) Ensure the connector's FDW exists
     ----------------------------------------------------------------------
 	IF v_connector IN ('oracle','olr') THEN
 		IF NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'oracle_fdw') THEN
@@ -149,7 +154,7 @@ BEGIN
         NULLIF(data->>'port','')::int,
         lower(data->>'srcdb'),          -- service/SID
         data->>'user',
-        pgp_sym_decrypt((data->>'pwd')::bytea, v_key)
+        synchdb_decrypt_credential((data->>'pwd')::bytea, p_master_key)
     INTO v_hostname, v_port, v_srcdb, v_user, v_pwd
     FROM synchdb_conninfo
     WHERE name = p_connector_name;
@@ -164,7 +169,7 @@ BEGIN
         NULLIF(data->>'fdw_ssl_cert',     'null'),
         NULLIF(data->>'fdw_ssl_key',      'null'),
         NULLIF(data->>'fdw_ssl_rootcert', 'null'),
-        NULLIF(pgp_sym_decrypt((data->>'fdw_ssl_cipher')::bytea, v_key), 'null')
+        NULLIF(synchdb_decrypt_credential((data->>'fdw_ssl_cipher')::bytea, p_master_key), 'null')
     INTO v_ssl_mode, v_ssl_cert, v_ssl_key, v_ssl_rootcert, v_ssl_cipher
     FROM synchdb_conninfo
     WHERE name = p_connector_name;

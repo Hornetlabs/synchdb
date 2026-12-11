@@ -107,7 +107,7 @@ swap_tokens(const char * expression, const char * data, const char * wkb, const 
  * how to process this array of Datums
  */
 static Datum *
-spi_execute_select_one(const char * query, int * numcols, MemoryContext ctx)
+spi_execute_select_one(const char * query, const char *name, int * numcols, MemoryContext ctx)
 {
 	int ret = -1, i = 0;
 	int numrows = -1;
@@ -117,6 +117,8 @@ spi_execute_select_one(const char * query, int * numcols, MemoryContext ctx)
 	Datum * rowval;
 	bool isnull;
 	bool skiptx = false;
+	Oid argtype = TEXTOID;
+	Datum arg = CStringGetTextDatum(name);
 	MemoryContext oldcontext;
 
 	/*
@@ -146,7 +148,7 @@ spi_execute_select_one(const char * query, int * numcols, MemoryContext ctx)
 	}
 
 	/* we only want to select 1 row */
-	ret = SPI_execute(query, true, 1);
+	ret = SPI_execute_with_args(query, 1, &argtype, &arg, NULL, true, 1);
 	switch (ret)
 	{
 		case SPI_OK_SELECT:
@@ -935,6 +937,12 @@ ra_executePGDML(PG_DML * pgdml, ConnectorType type, SynchdbStatistics * myBatchS
 	return ret;
 }
 
+static const char *
+conninfo_password(Datum value)
+{
+	return value ? synchdb_decrypt_password(DatumGetByteaPP(value), NULL) : "null";
+}
+
 /*
  * ra_getConninfoByName
  *
@@ -945,18 +953,11 @@ int
 ra_getConninfoByName(const char * name, ConnectionInfo * conninfo, char ** connector)
 {
 	int numcols = -1;
-	StringInfoData strinfo;
-	Datum * res;
-	MemoryContext conninfoContext;
-
-	initStringInfo(&strinfo);
-	conninfoContext = AllocSetContextCreate(TopMemoryContext, "CONNINIT", ALLOCSET_DEFAULT_SIZES);
-
-	appendStringInfo(&strinfo, "SELECT "
+	const char *query = "SELECT "
 			"coalesce(data->>'hostname', 'null'), "
 			"coalesce(data->>'port', 'null'), "
 			"coalesce(data->>'user', 'null'), "
-			"pgp_sym_decrypt((data->>'pwd')::bytea, '%s'), "
+			"(data->>'pwd')::bytea, "
 			"coalesce(data->>'srcdb', 'null'), "
 			"coalesce(data->>'dstdb', 'null'), "
 			"coalesce(data->>'table', 'null'), "
@@ -965,9 +966,9 @@ ra_getConninfoByName(const char * name, ConnectionInfo * conninfo, char ** conne
 			"isactive,"
 			"coalesce(data->>'ssl_mode', 'null'), "
 			"coalesce(data->>'ssl_keystore', 'null'), "
-			"coalesce(pgp_sym_decrypt((data->>'ssl_keystore_pass')::bytea, '%s'), 'null'), "
+			"(data->>'ssl_keystore_pass')::bytea, "
 			"coalesce(data->>'ssl_truststore', 'null'), "
-			"coalesce(pgp_sym_decrypt((data->>'ssl_truststore_pass')::bytea, '%s'), 'null'), "
+			"(data->>'ssl_truststore_pass')::bytea, "
 			"coalesce(data->>'jmx_listenaddr', 'null'), "
 			"coalesce(data->>'jmx_port', 'null'), "
 			"coalesce(data->>'jmx_rmi_address', 'null'), "
@@ -977,9 +978,9 @@ ra_getConninfoByName(const char * name, ConnectionInfo * conninfo, char ** conne
 			"coalesce(data->>'jmx_auth_accessfile', 'null'), "
 			"(data->>'jmx_ssl')::boolean, "
 			"coalesce(data->>'jmx_ssl_keystore', 'null'), "
-			"coalesce(pgp_sym_decrypt((data->>'jmx_ssl_keystore_pass')::bytea, '%s'), 'null'), "
+			"(data->>'jmx_ssl_keystore_pass')::bytea, "
 			"coalesce(data->>'jmx_ssl_truststore', 'null'), "
-			"coalesce(pgp_sym_decrypt((data->>'jmx_ssl_truststore_pass')::bytea, '%s'), 'null'), "
+			"(data->>'jmx_ssl_truststore_pass')::bytea, "
 			"coalesce(data->>'jmx_exporter', 'null'), "
 			"coalesce(data->>'jmx_exporter_port', 'null'), "
 			"coalesce(data->>'jmx_exporter_conf', 'null'), "
@@ -993,12 +994,14 @@ ra_getConninfoByName(const char * name, ConnectionInfo * conninfo, char ** conne
 			"coalesce(data->>'fdw_ssl_cert', 'null'), "
 			"coalesce(data->>'fdw_ssl_key', 'null'), "
 			"coalesce(data->>'fdw_ssl_rootcert', 'null'), "
-			"coalesce(pgp_sym_decrypt((data->>'fdw_ssl_cipher')::bytea, '%s'), 'null') "
+			"(data->>'fdw_ssl_cipher')::bytea "
 			"FROM "
-			"synchdb_conninfo WHERE name = '%s'",
-			SYNCHDB_SECRET, SYNCHDB_SECRET, SYNCHDB_SECRET, SYNCHDB_SECRET, SYNCHDB_SECRET, SYNCHDB_SECRET, name);
+			"synchdb_conninfo WHERE name = $1";
+	Datum *res;
+	MemoryContext conninfoContext;
 
-	res = spi_execute_select_one(strinfo.data, &numcols, conninfoContext);
+	conninfoContext = AllocSetContextCreate(TopMemoryContext, "CONNINIT", ALLOCSET_DEFAULT_SIZES);
+	res = spi_execute_select_one(query, name, &numcols, conninfoContext);
 	if (!res)
 		return -1;
 
@@ -1006,7 +1009,7 @@ ra_getConninfoByName(const char * name, ConnectionInfo * conninfo, char ** conne
 	strlcpy(conninfo->hostname, TextDatumGetCString(res[0]), SYNCHDB_CONNINFO_HOSTNAME_SIZE) ;
 	conninfo->port = atoi(TextDatumGetCString(res[1]));
 	strlcpy(conninfo->user, TextDatumGetCString(res[2]), SYNCHDB_CONNINFO_USERNAME_SIZE);
-	strlcpy(conninfo->pwd, TextDatumGetCString(res[3]), SYNCHDB_CONNINFO_PASSWORD_SIZE);
+	strlcpy(conninfo->pwd, conninfo_password(res[3]), sizeof(conninfo->pwd));
 	strlcpy(conninfo->srcdb, TextDatumGetCString(res[4]), SYNCHDB_CONNINFO_DB_NAME_SIZE);
 	strlcpy(conninfo->dstdb, TextDatumGetCString(res[5]), SYNCHDB_CONNINFO_DB_NAME_SIZE);
 	strlcpy(conninfo->table, TextDatumGetCString(res[6]) ,SYNCHDB_CONNINFO_TABLELIST_SIZE);
@@ -1015,9 +1018,9 @@ ra_getConninfoByName(const char * name, ConnectionInfo * conninfo, char ** conne
 	conninfo->active = DatumGetBool(res[9]);
 	strlcpy(conninfo->extra.ssl_mode, TextDatumGetCString(res[10]), SYNCHDB_CONNINFO_NAME_SIZE);
 	strlcpy(conninfo->extra.ssl_keystore, TextDatumGetCString(res[11]), SYNCHDB_CONNINFO_KEYSTORE_SIZE);
-	strlcpy(conninfo->extra.ssl_keystore_pass, TextDatumGetCString(res[12]), SYNCHDB_CONNINFO_PASSWORD_SIZE);
+	strlcpy(conninfo->extra.ssl_keystore_pass, conninfo_password(res[12]), sizeof(conninfo->extra.ssl_keystore_pass));
 	strlcpy(conninfo->extra.ssl_truststore, TextDatumGetCString(res[13]), SYNCHDB_CONNINFO_KEYSTORE_SIZE);
-	strlcpy(conninfo->extra.ssl_truststore_pass, TextDatumGetCString(res[14]) ,SYNCHDB_CONNINFO_PASSWORD_SIZE);
+	strlcpy(conninfo->extra.ssl_truststore_pass, conninfo_password(res[14]), sizeof(conninfo->extra.ssl_truststore_pass));
 
 	strlcpy(conninfo->jmx.jmx_listenaddr, TextDatumGetCString(res[15]), SYNCHDB_CONNINFO_HOSTNAME_SIZE);
 	conninfo->jmx.jmx_port = atoi(TextDatumGetCString(res[16]));
@@ -1028,9 +1031,9 @@ ra_getConninfoByName(const char * name, ConnectionInfo * conninfo, char ** conne
 	strlcpy(conninfo->jmx.jmx_auth_accessfile, TextDatumGetCString(res[21]), SYNCHDB_METADATA_PATH_SIZE);
 	conninfo->jmx.jmx_ssl = DatumGetBool(res[22]);
 	strlcpy(conninfo->jmx.jmx_ssl_keystore, TextDatumGetCString(res[23]), SYNCHDB_CONNINFO_KEYSTORE_SIZE);
-	strlcpy(conninfo->jmx.jmx_ssl_keystore_pass, TextDatumGetCString(res[24]), SYNCHDB_CONNINFO_PASSWORD_SIZE);
+	strlcpy(conninfo->jmx.jmx_ssl_keystore_pass, conninfo_password(res[24]), sizeof(conninfo->jmx.jmx_ssl_keystore_pass));
 	strlcpy(conninfo->jmx.jmx_ssl_truststore, TextDatumGetCString(res[25]), SYNCHDB_CONNINFO_KEYSTORE_SIZE);
-	strlcpy(conninfo->jmx.jmx_ssl_truststore_pass, TextDatumGetCString(res[26]), SYNCHDB_CONNINFO_PASSWORD_SIZE);
+	strlcpy(conninfo->jmx.jmx_ssl_truststore_pass, conninfo_password(res[26]), sizeof(conninfo->jmx.jmx_ssl_truststore_pass));
 	strlcpy(conninfo->jmx.jmx_exporter, TextDatumGetCString(res[27]), SYNCHDB_METADATA_PATH_SIZE);
 	conninfo->jmx.jmx_exporter_port = atoi(TextDatumGetCString(res[28]));
 	strlcpy(conninfo->jmx.jmx_exporter_conf, TextDatumGetCString(res[29]), SYNCHDB_METADATA_PATH_SIZE);
@@ -1046,31 +1049,31 @@ ra_getConninfoByName(const char * name, ConnectionInfo * conninfo, char ** conne
 	strlcpy(conninfo->fdw.ssl_cert,     TextDatumGetCString(res[37]), SYNCHDB_CONNINFO_KEYSTORE_SIZE);
 	strlcpy(conninfo->fdw.ssl_key,      TextDatumGetCString(res[38]), SYNCHDB_CONNINFO_KEYSTORE_SIZE);
 	strlcpy(conninfo->fdw.ssl_rootcert, TextDatumGetCString(res[39]), SYNCHDB_CONNINFO_KEYSTORE_SIZE);
-	strlcpy(conninfo->fdw.ssl_cipher,   TextDatumGetCString(res[40]), SYNCHDB_CONNINFO_NAME_SIZE);
+	strlcpy(conninfo->fdw.ssl_cipher,   conninfo_password(res[40]), sizeof(conninfo->fdw.ssl_cipher));
 
 	elog(LOG, "name=%s hostname=%s, port=%d, user=%s srcdb=%s srcschema=%s"
 			"dstdb=%s table=%s snapshottable=%s connector=%s extras(ssl_mode=%s ssl_keystore=%s "
-			"ssl_keystore_pass=%s ssl_truststore=%s ssl_truststore_pass=%s) "
-			"fdw(ssl_cert=%s ssl_key=%s ssl_rootcert=%s ssl_cipher=%s) "
+			"ssl_truststore=%s) "
+			"fdw(ssl_cert=%s ssl_key=%s ssl_rootcert=%s) "
 			"jmx(jmx_listenaddr=%s jmx_port=%d jmx_rmiserveraddr=%s jmx_rmiport=%d "
 			"jmx_auth=%s jmx_auth_passwdfile=%s jmx_auth_accessfile=%s jmx_ssl=%s "
-			"jmx_ssl_keystore=%s jmx_ssl_keystore_pass=%s jmx_ssl_truststore=%s "
-			"jmx_ssl_truststore_pass=%s jmx_exporter=%s jmx_exporter_port=%d "
+			"jmx_ssl_keystore=%s jmx_ssl_truststore=%s "
+			"jmx_exporter=%s jmx_exporter_port=%d "
 			"jmx_exporter_conf=%s) "
 			"olr(olr_host=%s olr_port=%d olr_source=%s) "
 			"ispn(ispn_cache_type='%s' ispn_memory_type='%s' ispn_memory_size=%u)",
 			conninfo->name, conninfo->hostname, conninfo->port,
 			conninfo->user, conninfo->srcdb, conninfo->srcschema,
 			conninfo->dstdb, conninfo->table, conninfo->snapshottable, *connector,
-			conninfo->extra.ssl_mode, conninfo->extra.ssl_keystore, conninfo->extra.ssl_keystore_pass,
-			conninfo->extra.ssl_truststore, conninfo->extra.ssl_truststore_pass,
-			conninfo->fdw.ssl_cert, conninfo->fdw.ssl_key, conninfo->fdw.ssl_rootcert, conninfo->fdw.ssl_cipher,
+			conninfo->extra.ssl_mode, conninfo->extra.ssl_keystore,
+			conninfo->extra.ssl_truststore,
+			conninfo->fdw.ssl_cert, conninfo->fdw.ssl_key, conninfo->fdw.ssl_rootcert,
 			conninfo->jmx.jmx_listenaddr, conninfo->jmx.jmx_port, conninfo->jmx.jmx_rmiserveraddr,
 			conninfo->jmx.jmx_rmiport, conninfo->jmx.jmx_auth ? "true" : "false",
 			conninfo->jmx.jmx_auth_passwdfile, conninfo->jmx.jmx_auth_accessfile,
 			conninfo->jmx.jmx_ssl ? "true" : "false", conninfo->jmx.jmx_ssl_keystore,
-			conninfo->jmx.jmx_ssl_keystore_pass, conninfo->jmx.jmx_ssl_truststore,
-			conninfo->jmx.jmx_ssl_truststore_pass, conninfo->jmx.jmx_exporter,
+			conninfo->jmx.jmx_ssl_truststore,
+			conninfo->jmx.jmx_exporter,
 			conninfo->jmx.jmx_exporter_port, conninfo->jmx.jmx_exporter_conf,
 			conninfo->olr.olr_host, conninfo->olr.olr_port, conninfo->olr.olr_source,
 			conninfo->ispn.ispn_cache_type, conninfo->ispn.ispn_memory_type,
@@ -1497,7 +1500,8 @@ ra_run_orafdw_initial_snapshot_spi(ConnectorType connType, ConnectionInfo * conn
 
 		/* Build Datum values for name/text/bool/numeric */
 		values[0]  = DirectFunctionCall1(namein,   CStringGetDatum(conninfo->name));
-		values[1]  = CStringGetTextDatum(SYNCHDB_SECRET);
+		values[1]  = (Datum) 0;
+		nulls[1] = 'n';		/* use the configured key inside the credential reader */
 		values[2]  = DirectFunctionCall1(namein,   CStringGetDatum("ora_obj"));
 		values[3]  = DirectFunctionCall1(namein,   CStringGetDatum("ora_stage"));
 		values[4]  = DirectFunctionCall1(namein,   CStringGetDatum(dstdb));

@@ -49,7 +49,7 @@ SynchDB 的核心集成了 Debezium 嵌入式引擎，这是一个基于 Java �
 ## **所需的第三方库和插件**
 
 - Java 執行時期環境 (JRE) 17 或更高版本
-- pgcrypto 擴充 - 用於加密和解密憑證
+- OpenSSL libcrypto，用於加密和解密連接器憑證
 
 ## **可選的第三方庫和插件**
 
