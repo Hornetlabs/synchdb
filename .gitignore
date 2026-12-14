@@ -13,5 +13,5 @@ synchdb_testdir/
 *.bc
 
 # Generated extension installation script (sources live in src/sql/).
-/synchdb--*.sql
-/synchdb--*.sql.tmp
+/synchdb--1.0.sql
+/synchdb--1.0.sql.tmp

@@ -1500,8 +1500,9 @@ ra_run_orafdw_initial_snapshot_spi(ConnectorType connType, ConnectionInfo * conn
 
 		/* Build Datum values for name/text/bool/numeric */
 		values[0]  = DirectFunctionCall1(namein,   CStringGetDatum(conninfo->name));
-		values[1]  = (Datum) 0;
-		nulls[1] = 'n';		/* use the configured key inside the credential reader */
+		values[1]  = PointerGetDatum(synchdb_legacy_snapshot_key());
+		if (!DatumGetPointer(values[1]))
+			nulls[1] = 'n';
 		values[2]  = DirectFunctionCall1(namein,   CStringGetDatum("ora_obj"));
 		values[3]  = DirectFunctionCall1(namein,   CStringGetDatum("ora_stage"));
 		values[4]  = DirectFunctionCall1(namein,   CStringGetDatum(dstdb));

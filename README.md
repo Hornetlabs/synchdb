@@ -166,8 +166,6 @@ Install SynchDB extension.
 CREATE EXTENSION synchdb;
 ```
 
-When upgrading an existing installation, install the new files, restart PostgreSQL if SynchDB is preloaded, and run `ALTER EXTENSION synchdb UPDATE TO '1.1';` in each database.
-
 ### Connector credential key
 
 Set `synchdb.master_key_file` in `postgresql.conf` to a single-line passphrase file owned by the PostgreSQL service account with mode 0600. To generate a key, run the following as that account in a private directory using a new filename.
@@ -180,7 +178,9 @@ Set `synchdb.master_key_file` in `postgresql.conf` to a single-line passphrase f
 synchdb.master_key_file = '/path/to/synchdb.key'
 ```
 
-Reload PostgreSQL before creating connectors. An empty setting uses the publicly known legacy passphrase so existing credentials remain readable after upgrade. SynchDB reads and writes the default OpenPGP format used by `pgp_sym_encrypt(text, text)` for connector credentials up to 128 bytes. [PostgreSQL PGP encryption functions](https://www.postgresql.org/docs/18/pgcrypto.html#PGCRYPTO-PGP-ENC-FUNCS)
+Reload PostgreSQL before creating connectors. An empty setting uses the publicly known legacy passphrase to read existing credentials. SynchDB reads and writes the default OpenPGP format used by `pgp_sym_encrypt(text, text)` for connector credentials up to 128 bytes. [PostgreSQL PGP encryption functions](https://www.postgresql.org/docs/18/pgcrypto.html#PGCRYPTO-PGP-ENC-FUNCS)
+
+Databases installed with the earlier 1.0 SQL use pgcrypto and can run FDW snapshots with the legacy passphrase. FDW snapshots with a private key and the credential SQL functions below require the current 1.0 installation definitions.
 
 Back up a custom key separately. To switch keys, stop the connectors and credential writes, configure the new key file, and reload PostgreSQL. In each database, the extension owner can re-encrypt the six stored fields in one statement using the previous key file.
 

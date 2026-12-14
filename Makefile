@@ -3,7 +3,7 @@
 MODULE_big = synchdb
 
 EXTENSION = synchdb
-DATA_built = synchdb--1.1.sql synchdb--1.0--1.1.sql
+DATA_built = synchdb--1.0.sql
 
 # Keep the original SQL definition order.  These are the sources for the
 # generated extension installation script; do not edit that script directly.
@@ -25,7 +25,7 @@ SQL_SOURCES = src/sql/core.sql \
               src/sql/fdw/types.sql \
               src/sql/fdw/compat.sql
 
-EXTRA_CLEAN += $(addsuffix .tmp,$(DATA_built))
+EXTRA_CLEAN += synchdb--1.0.sql.tmp
 PGFILEDESC = "synchdb - allows logical replication with heterogeneous databases"
 
 REGRESS = synchdb
@@ -98,13 +98,10 @@ include $(top_srcdir)/contrib/contrib-global.mk
 PG_MAJOR := $(MAJORVERSION)
 endif
 
-synchdb--1.1.sql: $(addprefix $(srcdir)/, $(SQL_SOURCES)) $(srcdir)/Makefile
+synchdb--1.0.sql: $(addprefix $(srcdir)/, $(SQL_SOURCES)) $(srcdir)/Makefile
 	cat $(addprefix $(srcdir)/, $(SQL_SOURCES)) > $@.tmp
 	mv $@.tmp $@
 
-synchdb--1.0--1.1.sql: $(srcdir)/src/sql/fdw/prepare.sql
-	cp $< $@.tmp
-	mv $@.tmp $@
 
 check_protobufc:
 	@echo "Checking protobuf-c installation"

@@ -489,6 +489,7 @@ typedef struct _ObjectMap
 
 /* Function prototypes */
 void synchdb_init_credentials(void);
+text *synchdb_legacy_snapshot_key(void);
 bytea *synchdb_encrypt_password(const char *value);
 char *synchdb_decrypt_password(bytea *packet, const char *key_override);
 const char * get_shm_connector_name(ConnectorType type);
