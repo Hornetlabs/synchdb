@@ -107,7 +107,7 @@ swap_tokens(const char * expression, const char * data, const char * wkb, const 
  * how to process this array of Datums
  */
 static Datum *
-spi_execute_select_one(const char * query, const char *name, int * numcols, MemoryContext ctx)
+spi_execute_select_one(const char * query, int * numcols, MemoryContext ctx)
 {
 	int ret = -1, i = 0;
 	int numrows = -1;
@@ -117,8 +117,6 @@ spi_execute_select_one(const char * query, const char *name, int * numcols, Memo
 	Datum * rowval;
 	bool isnull;
 	bool skiptx = false;
-	Oid argtype = TEXTOID;
-	Datum arg = CStringGetTextDatum(name);
 	MemoryContext oldcontext;
 
 	/*
@@ -148,7 +146,7 @@ spi_execute_select_one(const char * query, const char *name, int * numcols, Memo
 	}
 
 	/* we only want to select 1 row */
-	ret = SPI_execute_with_args(query, 1, &argtype, &arg, NULL, true, 1);
+	ret = SPI_execute(query, true, 1);
 	switch (ret)
 	{
 		case SPI_OK_SELECT:
@@ -953,7 +951,14 @@ int
 ra_getConninfoByName(const char * name, ConnectionInfo * conninfo, char ** connector)
 {
 	int numcols = -1;
-	const char *query = "SELECT "
+	StringInfoData strinfo;
+	Datum * res;
+	MemoryContext conninfoContext;
+
+	initStringInfo(&strinfo);
+	conninfoContext = AllocSetContextCreate(TopMemoryContext, "CONNINIT", ALLOCSET_DEFAULT_SIZES);
+
+	appendStringInfo(&strinfo, "SELECT "
 			"coalesce(data->>'hostname', 'null'), "
 			"coalesce(data->>'port', 'null'), "
 			"coalesce(data->>'user', 'null'), "
@@ -996,12 +1001,10 @@ ra_getConninfoByName(const char * name, ConnectionInfo * conninfo, char ** conne
 			"coalesce(data->>'fdw_ssl_rootcert', 'null'), "
 			"(data->>'fdw_ssl_cipher')::bytea "
 			"FROM "
-			"synchdb_conninfo WHERE name = $1";
-	Datum *res;
-	MemoryContext conninfoContext;
+			"synchdb_conninfo WHERE name = %s",
+			quote_literal_cstr(name));
 
-	conninfoContext = AllocSetContextCreate(TopMemoryContext, "CONNINIT", ALLOCSET_DEFAULT_SIZES);
-	res = spi_execute_select_one(query, name, &numcols, conninfoContext);
+	res = spi_execute_select_one(strinfo.data, &numcols, conninfoContext);
 	if (!res)
 		return -1;
 
