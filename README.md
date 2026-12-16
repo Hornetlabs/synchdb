@@ -201,8 +201,6 @@ FROM previous_key;
 
 Restart the connectors after the update commits. Direct FDW preparation runs with the caller's permissions. Only trusted credential administrators should receive execution rights on the credential functions.
 
-[连接器密钥管理与加解密实现（中文）](doc/architecture/credential-key-management.md)
-
 ### Create a Connector
 A connector represents the details to connect to a remote heterogeneous database and describes what tables to replicate from. It can be created with `synchdb_add_conninfo()` function.
 
