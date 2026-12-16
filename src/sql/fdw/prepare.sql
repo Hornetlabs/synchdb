@@ -65,10 +65,7 @@ LANGUAGE C STABLE;
 REVOKE ALL ON FUNCTION synchdb_encrypt_credential(text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION synchdb_decrypt_credential(bytea, text) FROM PUBLIC;
 
-CREATE OR REPLACE FUNCTION synchdb_prepare_initial_snapshot(
-    p_connector_name name,
-    p_master_key     text DEFAULT NULL      -- NULL uses the server's credential key
-)
+CREATE OR REPLACE FUNCTION synchdb_prepare_initial_snapshot(p_connector_name name)
 RETURNS text
 LANGUAGE plpgsql
 SECURITY INVOKER
@@ -154,7 +151,7 @@ BEGIN
         NULLIF(data->>'port','')::int,
         lower(data->>'srcdb'),          -- service/SID
         data->>'user',
-        synchdb_decrypt_credential((data->>'pwd')::bytea, p_master_key)
+        synchdb_decrypt_credential((data->>'pwd')::bytea)
     INTO v_hostname, v_port, v_srcdb, v_user, v_pwd
     FROM synchdb_conninfo
     WHERE name = p_connector_name;
@@ -169,7 +166,7 @@ BEGIN
         NULLIF(data->>'fdw_ssl_cert',     'null'),
         NULLIF(data->>'fdw_ssl_key',      'null'),
         NULLIF(data->>'fdw_ssl_rootcert', 'null'),
-        NULLIF(synchdb_decrypt_credential((data->>'fdw_ssl_cipher')::bytea, p_master_key), 'null')
+        NULLIF(synchdb_decrypt_credential((data->>'fdw_ssl_cipher')::bytea), 'null')
     INTO v_ssl_mode, v_ssl_cert, v_ssl_key, v_ssl_rootcert, v_ssl_cipher
     FROM synchdb_conninfo
     WHERE name = p_connector_name;
@@ -296,6 +293,6 @@ EXCEPTION
 END;
 $$;
 
-COMMENT ON FUNCTION synchdb_prepare_initial_snapshot(name, text) IS
+COMMENT ON FUNCTION synchdb_prepare_initial_snapshot(name) IS
    'check oracle_fdw and prepare foreign server and user mapping objects';
 

@@ -180,7 +180,7 @@ synchdb.master_key_file = '/path/to/synchdb.key'
 
 Reload PostgreSQL before creating connectors. An empty setting uses the publicly known legacy passphrase to read existing credentials. SynchDB reads and writes the default OpenPGP format used by `pgp_sym_encrypt(text, text)` for connector credentials up to 128 bytes. [PostgreSQL PGP encryption functions](https://www.postgresql.org/docs/18/pgcrypto.html#PGCRYPTO-PGP-ENC-FUNCS)
 
-Databases installed with the earlier 1.0 SQL use pgcrypto and can run FDW snapshots with the legacy passphrase. FDW snapshots with a private key and the credential SQL functions below require the current 1.0 installation definitions.
+FDW snapshots and schema sync use the server's credential key. Both require the current 1.0 SQL definitions, even with the default passphrase. Replacing the shared library alone leaves the old function signatures in existing databases. With the extension schema on the search path, `SELECT to_regprocedure('synchdb_prepare_initial_snapshot(name)');` returns the current signature or `NULL` if it is absent.
 
 Back up a custom key separately. To switch keys, stop the connectors and credential writes, configure the new key file, and reload PostgreSQL. In each database, the extension owner can re-encrypt the six stored fields in one statement using the previous key file.
 

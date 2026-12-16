@@ -1,6 +1,5 @@
 CREATE OR REPLACE FUNCTION synchdb_do_initial_snapshot(
     p_connector_name  name,               -- e.g. 'oracleconn'
-    p_secret          text,               -- master key for decrypting connector password
     p_source_schema   name,               -- e.g. 'ora_obj'   (FDW objects + current_scn FT)
     p_stage_schema    name,               -- e.g. 'ora_stage' (staging foreign tables)
     p_dest_schema     name,               -- e.g. 'dst_stage' (materialized tables)
@@ -63,7 +62,7 @@ BEGIN
         0::bigint
     );
 
-    v_server_name := synchdb_prepare_initial_snapshot(p_connector_name, p_secret);
+    v_server_name := synchdb_prepare_initial_snapshot(p_connector_name);
     RAISE NOTICE 'Using FDW server "%" for connector "%"', v_server_name, p_connector_name;
 
     -- Build the case option JSON for synchdb_create_oraviews / *_objs
@@ -418,6 +417,6 @@ EXCEPTION
 END;
 $$;
 
-COMMENT ON FUNCTION synchdb_do_initial_snapshot(name, text, name, name, name, text, name, boolean, text, text, text, boolean, boolean, text) IS
+COMMENT ON FUNCTION synchdb_do_initial_snapshot(name, name, name, name, text, name, boolean, text, text, text, boolean, boolean, text) IS
    'perform initial snapshot procedure + data transforms using a oracle_fdw server';
 

@@ -111,18 +111,6 @@ get_master_key(void)
 	return cached_key;
 }
 
-/*
- * Older 1.0 FDW functions require the public legacy passphrase. Current
- * FDW functions use NULL to select the private key in the credential reader.
- */
-text *
-synchdb_legacy_snapshot_key(void)
-{
-	if (strcmp(get_master_key(), legacy_key) == 0)
-		return cstring_to_text(legacy_key);
-	return NULL;
-}
-
 /* RFC 4880 section 3.7.1.3 hashes repeated salt/passphrase pairs. */
 static bool
 derive_key(const CredentialHeader *header, const char *passphrase, uint8 *key)
@@ -252,7 +240,7 @@ synchdb_encrypt_credential(PG_FUNCTION_ARGS)
 	PG_RETURN_BYTEA_P(synchdb_encrypt_password(text_to_cstring(PG_GETARG_TEXT_PP(0))));
 }
 
-/* The optional second argument preserves explicit-key FDW snapshot calls. */
+/* Key rotation can supply the previous passphrase to read existing credentials. */
 Datum
 synchdb_decrypt_credential(PG_FUNCTION_ARGS)
 {

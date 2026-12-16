@@ -1453,22 +1453,15 @@ ra_run_orafdw_initial_snapshot_spi(ConnectorType connType, ConnectionInfo * conn
 	char * snapshot_str = NULL;
 
 	const char *sql = (flag & CONNFLAG_SCHEMA_SYNC_MODE) ||
-			!strcasecmp(snapshotMode, "no_data")?
-			"SELECT synchdb_do_schema_sync("
-			"  $1::name,$2::text,$3::name,$4::name,$5::name,"
-			"  $6::text,$7::name,$8::bool,$9::text,$10::text,"
-			"  $11::text,$12::bool,$13::bool,$14::text)" :
-			"SELECT synchdb_do_initial_snapshot("
-			"  $1::name,$2::text,$3::name,$4::name,$5::name,"
-			"  $6::text,$7::name,$8::bool,$9::text,$10::text,"
-			"  $11::text,$12::bool,$13::bool,$14::text)";
-	Oid   argtypes[14] = {
-		NAMEOID, TEXTOID, NAMEOID, NAMEOID, NAMEOID,
-		TEXTOID, NAMEOID, BOOLOID, TEXTOID, TEXTOID,
-		TEXTOID, BOOLOID, BOOLOID, TEXTOID
+			!strcasecmp(snapshotMode, "no_data") ?
+			"SELECT synchdb_do_schema_sync($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)" :
+			"SELECT synchdb_do_initial_snapshot($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)";
+	Oid   argtypes[] = {
+		NAMEOID, NAMEOID, NAMEOID, NAMEOID, TEXTOID, NAMEOID,
+		BOOLOID, TEXTOID, TEXTOID, TEXTOID, BOOLOID, BOOLOID, TEXTOID
 	};
-	Datum values[14];
-	char  nulls[14] = {' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' '};
+	Datum values[lengthof(argtypes)] = {0};
+	char  nulls[lengthof(argtypes)];
 
 	/*
 	 * if we are already in transaction or transaction block, we can skip
@@ -1501,49 +1494,46 @@ ra_run_orafdw_initial_snapshot_spi(ConnectorType connType, ConnectionInfo * conn
 			PushActiveSnapshot(GetTransactionSnapshot());
 		}
 
-		/* Build Datum values for name/text/bool/numeric */
-		values[0]  = DirectFunctionCall1(namein,   CStringGetDatum(conninfo->name));
-		values[1]  = PointerGetDatum(synchdb_legacy_snapshot_key());
-		if (!DatumGetPointer(values[1]))
-			nulls[1] = 'n';
-		values[2]  = DirectFunctionCall1(namein,   CStringGetDatum("ora_obj"));
-		values[3]  = DirectFunctionCall1(namein,   CStringGetDatum("ora_stage"));
-		values[4]  = DirectFunctionCall1(namein,   CStringGetDatum(dstdb));
-		values[5]  = CStringGetTextDatum(dstdb);
+		memset(nulls, ' ', sizeof(nulls));
+		values[0]  = DirectFunctionCall1(namein, CStringGetDatum(conninfo->name));
+		values[1]  = DirectFunctionCall1(namein, CStringGetDatum("ora_obj"));
+		values[2]  = DirectFunctionCall1(namein, CStringGetDatum("ora_stage"));
+		values[3]  = DirectFunctionCall1(namein, CStringGetDatum(dstdb));
+		values[4]  = CStringGetTextDatum(dstdb);
 
-		/* we srcschema is not available, we put srcdb -> in the case of MySQL */
+		/* MySQL uses the source database as the lookup schema. */
 		if (strlen(conninfo->srcschema) == 0 || !strcmp(conninfo->srcschema, "null"))
-			values[6]  = DirectFunctionCall1(namein,   CStringGetDatum(conninfo->srcdb));
+			values[5]  = DirectFunctionCall1(namein, CStringGetDatum(conninfo->srcdb));
 		else
-			values[6]  = DirectFunctionCall1(namein,   CStringGetDatum(conninfo->srcschema));
+			values[5]  = DirectFunctionCall1(namein, CStringGetDatum(conninfo->srcschema));
 
-		values[7]  = BoolGetDatum(true);
-		values[8]  = CStringGetTextDatum("replace");
+		values[6]  = BoolGetDatum(true);
+		values[7]  = CStringGetTextDatum("replace");
 
 		if (offset)
-			values[9] = CStringGetTextDatum(offset);
+			values[8] = CStringGetTextDatum(offset);
+		else
+			nulls[8] = 'n';
+
+		if (snapshot_tables)
+			values[9] = CStringGetTextDatum(snapshot_tables);
 		else
 			nulls[9] = 'n';
 
-		if (snapshot_tables)
-			values[10] = CStringGetTextDatum(snapshot_tables);
-		else
-			nulls[10] = 'n';
-
-		values[11] = BoolGetDatum(fdw_use_subtx);
-		values[12] = BoolGetDatum(write_schema_hist);
+		values[10] = BoolGetDatum(fdw_use_subtx);
+		values[11] = BoolGetDatum(write_schema_hist);
 
 		if (letter_casing_strategy == LCS_NORMALIZE_LOWERCASE)
-			values[13] = CStringGetTextDatum("lower");
+			values[12] = CStringGetTextDatum("lower");
 		else if (letter_casing_strategy == LCS_NORMALIZE_UPPERCASE)
-			values[13] = CStringGetTextDatum("upper");
+			values[12] = CStringGetTextDatum("upper");
 		else
-			values[13] = CStringGetTextDatum("asis");
+			values[12] = CStringGetTextDatum("asis");
 
 		if (SPI_connect() != SPI_OK_CONNECT)
 			elog(ERROR, "SPI_connect failed");
 
-		ret = SPI_execute_with_args(sql, 14, argtypes, values, nulls, false, 1);
+		ret = SPI_execute_with_args(sql, lengthof(argtypes), argtypes, values, nulls, false, 1);
 		if (ret != SPI_OK_SELECT || SPI_processed != 1 || SPI_tuptable == NULL)
 		{
 			SPI_finish();
