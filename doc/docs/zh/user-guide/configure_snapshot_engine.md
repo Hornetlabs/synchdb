@@ -38,6 +38,8 @@ SynchDB 支援兩種快照引擎，每種引擎支援多種連接器類型：
 
 在 PostgreSQL 的 `postgresql.conf` 設定 `synchdb.fdw_snapshot_lock_tables = on` 並重新載入設定，對後續 FDW 資料快照生效。預設為 `off`。開啟時，入選表在複製期間可讀，寫入須等到快照讀完或失敗後才繼續。MySQL 帳號需有 `SELECT` 和 `LOCK TABLES` 權限；SQL Server 使用交易內的共用表鎖。請在快照期間暫停相關 DDL。
 
+SynchDB 從讀取 CDC 位點起持有來源表鎖，直到最後一張表掃描完畢。即使 PostgreSQL 本機交易使用 `REPEATABLE READ`，FDW 介面也未要求各次掃描共用同一個遠端快照。SynchDB 使用的 `mysql_fdw` 和 `tds_fdw` 無法保證所有表都讀到該位點的資料狀態。若讀完位點就解鎖，此後新增並在該表掃描前提交的資料列，可能先被全量快照複製，再由 CDC 重播。
+
 關閉時照常複製，並允許成功的完整快照接續 CDC，即使跨表資料可能來自不同時間點。兩種設定都沿用原有 CDC 位點邏輯。啟用讀鎖時，SynchDB 直接使用來源 FDW 已載入的用戶端函式庫。建置 SynchDB 無須另裝 MySQL 或 FreeTDS 開發套件。
 
 設定 `synchdb.fdw_snapshot_skip_failed_tables = on` 並重新載入設定後，FDW 複製某張表的資料失敗時，會回滾該表本次寫入的資料、將錯誤記入 `public.synchdb_fdw_snapshot_errors_<connector>`，並繼續複製其餘表。快照交易提交後，成功表的資料會保留；若仍有失敗表，連接器會在進入 CDC 前暫停。開啟此設定會啟用逐表複製子交易，即使 `synchdb.fdw_migrate_with_subtx` 為關閉。預設值為 `off`，沿用原有的複製策略。
