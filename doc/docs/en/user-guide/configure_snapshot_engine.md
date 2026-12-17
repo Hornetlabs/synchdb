@@ -34,6 +34,18 @@ Triggered automatically upon `synchdb_start_engine_bgw()` with a snapshot mode t
 * Triggered automatically upon `synchdb_start_engine_bgw()` with a snapshot mode that requires doing a snapshot and will not repeat again if completed.
 * Corresponding FDWs must be available.
 
+### MySQL and SQL Server source table locks
+
+Set `synchdb.fdw_snapshot_lock_tables = on` in `postgresql.conf` and reload the configuration to enable read locks for subsequent FDW data snapshots. The default is `off`. With locks enabled, reads can continue and writes to selected tables wait until copying finishes or fails. MySQL requires `SELECT` and `LOCK TABLES` privileges. SQL Server uses shared table locks in a transaction. Pause DDL on the selected tables during the snapshot.
+
+SynchDB holds the source locks from the CDC offset read through the last table scan. Even in a local PostgreSQL `REPEATABLE READ` transaction, the FDW interface does not require scans to share a remote snapshot. The `mysql_fdw` and `tds_fdw` scans used by SynchDB do not guarantee a common snapshot at the recorded offset. If SynchDB released the locks immediately after reading the offset, a row inserted and committed before its table was scanned could be copied by the snapshot and then replayed by CDC.
+
+With locks disabled, a successful full snapshot can proceed to CDC even when different tables were read at different times. Both settings use the existing CDC offset handling. With locking enabled, SynchDB uses the client library already loaded by the source FDW. Building SynchDB requires no additional MySQL or FreeTDS development packages.
+
+Set `synchdb.fdw_snapshot_skip_failed_tables = on` and reload the configuration to keep successful tables when an FDW data copy fails for an individual table. SynchDB rolls back that table’s copy, records it in `public.synchdb_fdw_snapshot_errors_<connector>`, and continues copying the remaining tables. After the snapshot transaction commits, the connector pauses before CDC if errors remain. This setting enables per-table subtransactions for the copy even when `synchdb.fdw_migrate_with_subtx` is off. The default is `off`, which preserves the existing copy policy.
+
+If a locked data copy fails, the next attempt recopies the selected tables under a new lock and reads a fresh cutoff.
+
 ## **FDW Snapshot for Oracle and OLR Connectors**
 
 It is possible to use oracle_fdw to perform initial snapshot for Oracle and OLR connectors which is significantly faster than Debezium counterpart. SynchDB integrates with [oracle_fdw](https://github.com/laurenz/oracle_fdw) version 2.8.0 with OCI v23.9.0 as its underlying driver. This is just the version tested, older or newer versions may still work.

@@ -18,6 +18,9 @@ RETURNS text
 LANGUAGE plpgsql
 AS $$
 DECLARE
+    v_selected      text[];
+    v_lock_server   oid;
+    v_skip_failed_tables boolean := current_setting('synchdb.fdw_snapshot_skip_failed_tables')::boolean;
     v_scn           numeric;    -- used by oracle connector
     v_case_json     jsonb;
     v_offset_json   jsonb;
@@ -99,6 +102,15 @@ BEGIN
 
     RAISE NOTICE 'Step 1.5b: Materializing foreign object views to %', v_meta_schema;
     PERFORM synchdb_materialize_metadata(p_source_schema, v_meta_schema, p_on_exists);
+    IF v_connector IN ('mysql', 'sqlserver') THEN
+        v_selected := synchdb_fdw_selected_tables(p_connector_name, p_lookup_db::name,
+            p_lookup_schema, v_meta_schema, p_snapshot_tables);
+        IF current_setting('synchdb.fdw_snapshot_lock_tables')::boolean THEN
+            SELECT oid INTO STRICT v_lock_server
+              FROM pg_catalog.pg_foreign_server WHERE srvname = v_server_name;
+            PERFORM synchdb_fdw_lock_tables(v_lock_server, v_selected);
+        END IF;
+    END IF;
     ----------------------------------------------------------------------
     -- Obtain cutoff offset values (SCN, binlog, LSN) based on connector
     ----------------------------------------------------------------------
@@ -182,7 +194,7 @@ BEGIN
                      v_binlog_file, v_binlog_pos, v_server_id;
 
         RAISE NOTICE 'Step 4: Creating staging foreign tables in schema "%"', p_stage_schema;
-        PERFORM synchdb_create_stage_fts(
+        PERFORM synchdb_create_selected_stage_fts(
             p_connector_name,
             p_lookup_db,
             p_lookup_schema,
@@ -194,7 +206,8 @@ BEGIN
             v_meta_schema,
             p_snapshot_tables,
             p_write_schema_hist,
-            p_case_strategy
+            p_case_strategy,
+            v_selected, v_lock_server IS NULL
         );
 
     ELSIF v_connector = 'postgres' THEN
@@ -255,7 +268,7 @@ BEGIN
         RAISE NOTICE 'Using commit_lsn % for snapshot', v_ss_lsn;
 
         RAISE NOTICE 'Step 4: Creating staging foreign tables in schema "%"', p_stage_schema;
-        PERFORM synchdb_create_stage_fts(
+        PERFORM synchdb_create_selected_stage_fts(
             p_connector_name,
             p_lookup_db,
             p_lookup_schema,
@@ -267,7 +280,8 @@ BEGIN
             v_meta_schema,
             p_snapshot_tables,
             p_write_schema_hist,
-            p_case_strategy
+            p_case_strategy,
+            v_selected, v_lock_server IS NULL
         );
 
     ELSE
@@ -287,7 +301,7 @@ BEGIN
     RAISE NOTICE 'Step 8: Migrating data with transforms from "%" to "%" (lookup: %.% for connector %)',
                  p_stage_schema, p_dest_schema, p_lookup_db, p_lookup_schema, p_connector_name;
 
-    IF p_use_subtx THEN
+    IF p_use_subtx OR v_skip_failed_tables THEN
 
         -- With per-table subtransactions
         IF v_connector IN ('oracle', 'olr') THEN
@@ -313,7 +327,7 @@ BEGIN
 				p_case_strategy,
                 null,
                 false, 0,
-                true,
+                v_lock_server IS NULL OR v_skip_failed_tables,
                 true
             );
         ELSIF v_connector = 'postgres' THEN
@@ -339,7 +353,7 @@ BEGIN
 				p_case_strategy,
                 p_lookup_schema,
                 false, 0,
-                true,
+                v_lock_server IS NULL OR v_skip_failed_tables,
                 true
             );
         ELSE
@@ -357,6 +371,10 @@ BEGIN
             false,
             0
         );
+    END IF;
+
+    IF v_lock_server IS NOT NULL AND v_selected IS NOT NULL THEN
+        PERFORM synchdb_fdw_unlock_tables();
     END IF;
 
     RAISE NOTICE 'Step 9: Applying table mappings on destination schema "%" (lookup: %.% for connector %)',

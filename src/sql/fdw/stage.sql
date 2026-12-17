@@ -1,141 +1,27 @@
-CREATE OR REPLACE FUNCTION synchdb_create_stage_fts(
-    p_connector_name        name,                         -- connector name for attribute rows
-    p_desired_db            name,                         -- db token to match entries in snapshottable
-    p_desired_schema        name,                         -- schema to match when entry includes schema
-    p_stage_schema          name DEFAULT 'ora_stage'::name, -- target schema in Postgres
-    p_server_name           name DEFAULT 'oracle'::name,  -- oracle_fdw server name
-    p_lower_names           boolean DEFAULT true,         -- legacy: lower-case PG table/column names
-    p_on_exists             text DEFAULT 'replace',       -- 'replace' | 'drop' | 'skip'
-    p_offset                text DEFAULT NULL,            -- offset like scn, binlog pos..etc
-    p_source_schema         name DEFAULT 'ora_obj'::name, -- metadata source schema (…columns)
-    p_snapshot_tables       text DEFAULT NULL,            -- CSV of db.schema.table; when set, bypass conninfo
-    p_write_dbz_schema_info boolean DEFAULT false,        -- when true, store Debezium schema-history JSON
-    p_case_strategy         text DEFAULT 'asis'           -- 'upper' | 'lower' | 'asis' (table/column casing)
-) RETURNS void
-LANGUAGE plpgsql
-AS $$
+-- Resolve the source names once so staging and locking use the same selection.
+CREATE OR REPLACE FUNCTION synchdb_fdw_selected_tables(
+    p_connector_name name, p_desired_db name, p_desired_schema name,
+    p_source_schema name, p_snapshot_tables text
+) RETURNS text[]
+LANGUAGE plpgsql AS $$
 DECLARE
-  has_oracle_fdw boolean;
-  r              RECORD;
-  v_tbl_pg       text;
-  v_cols_sql     text;
-  v_sel_list     text;
-  v_exists       boolean;
-  v_subquery     text;
-
-  v_conn_type    name;      -- from synchdb_conninfo.data->>'connector' (conninfo mode)
-  v_srcdb        text;      -- default db token (conninfo mode)
-
-  v_snapcfg      jsonb;     -- raw data->'snapshottable' (conninfo mode)
-  v_snaptext     text;      -- comma-separated list (normalized)
-  v_use_filter   boolean := false;
-  v_type         text;
-
-  base_sql       text;
-
-  use_explicit   boolean := (p_snapshot_tables IS NOT NULL AND btrim(p_snapshot_tables) <> '');
-  v_ext_db       text;      -- per-table db token for ext_tbname when explicit list is used
-  v_tbl_name_l   text;
-  v_relid        oid;
-
-  -- JSON construction vars
-  v_pk_json      jsonb;
-  v_cols_json    jsonb;
-  v_table_obj    jsonb;
-  v_change_obj   jsonb;
-  v_msg_json     jsonb;
-  v_ts_ms        bigint;
-
-  -- per-connector schema-history table name (sanitized)
-  v_schema_tbl   text;
-
-  -- error table vars (existence check only)
-  v_err_tbl_ident  text;
-  v_err_tbl_exists boolean := false;
-  v_tbl_display text;
-  err_state         text;
-  err_msg           text;
-  err_detail        text;
-  err_context       text;
-
-  -- case strategy: 'lower' | 'upper' | 'asis'
-  v_case_strategy text;
-  -- expression used for column name in dynamic SQL (e.g., 'lower(c.column_name)')
-  v_colname_expr  text;
-
-  -- possible offsets
-  v_offset_json jsonb;
-  v_scn          numeric;    -- oracle
-  v_binlog_file  text;       -- mysql
-  v_binlog_pos   bigint;     -- mysql
-  v_ts_sec       bigint;     -- mysql
+  selected text[];  -- one [source schema, table name] pair per row
+  base_sql text;
+  use_explicit boolean := NULLIF(btrim(p_snapshot_tables), '') IS NOT NULL;
+  v_conn_type name;
+  v_snapcfg jsonb;
+  v_snaptext text;
+  v_use_filter boolean := false;
+  v_type text;
 BEGIN
-
-  IF p_offset IS NOT NULL AND btrim(p_offset) <> '' THEN
-    v_offset_json := p_offset::jsonb;
-  ELSE
-    v_offset_json := NULL;
-  END IF;
-
-  ----------------------------------------------------------------------
-  -- Prepare per-connector schema-history table (if requested)
-  ----------------------------------------------------------------------
-  IF p_write_dbz_schema_info THEN
-    v_schema_tbl :=
-      format('schema_history_%s',
-             regexp_replace(lower(p_connector_name::text), '[^a-z0-9_]', '_', 'g'));
-
-    -- single-column table: line TEXT
-    EXECUTE format(
-      'CREATE TABLE IF NOT EXISTS %I.%I (
-         line  text NOT NULL
-       )',
-      'public', v_schema_tbl
-    );
-
-    -- truncate at start so each run produces a clean set
-    -- EXECUTE format('TRUNCATE TABLE %I.%I', 'public', v_schema_tbl);
-  END IF;
-
-  ----------------------------------------------------------------------
-  -- Per-connector error table identifier (for cleanup in retry mode)
-  ----------------------------------------------------------------------
-  v_err_tbl_ident :=
-      'synchdb_fdw_snapshot_errors_'
-      || regexp_replace(lower(p_connector_name::text), '[^a-z0-9_]', '_', 'g');
-
-  IF use_explicit THEN
-    -- Check if the error table exists; used later for cleanup
-    SELECT EXISTS (
-      SELECT 1
-      FROM pg_class c
-      JOIN pg_namespace n ON n.oid = c.relnamespace
-      WHERE n.nspname = 'public' AND c.relname = v_err_tbl_ident
-    ) INTO v_err_tbl_exists;
-  END IF;
-
-  ----------------------------------------------------------------------
-  --  figure out v_conn_type
-  ----------------------------------------------------------------------
   SELECT (data->>'connector')::name,
-         data->>'srcdb',
-		 COALESCE( NULLIF(data->'snapshottable', 'null'::jsonb), data->'table')
-    INTO v_conn_type, v_srcdb, v_snapcfg
-  FROM synchdb_conninfo
-  WHERE name = p_connector_name;
-
+         COALESCE(NULLIF(data->'snapshottable', 'null'::jsonb), data->'table')
+    INTO STRICT v_conn_type, v_snapcfg
+    FROM synchdb_conninfo WHERE name = p_connector_name;
   IF v_conn_type IS NULL OR v_conn_type = ''::name THEN
     RAISE EXCEPTION 'synchdb_conninfo[%]: data->>connector is missing/empty', p_connector_name;
   END IF;
-  IF v_srcdb IS NULL OR v_srcdb = '' THEN
-    RAISE EXCEPTION 'synchdb_conninfo[%]: data->>srcdb is missing/empty', p_connector_name;
-  END IF;
 
-  ----------------------------------------------------------------------
-  -- Build tmp_snap_list in one of two modes:
-  --   A) Explicit list mode (p_snapshot_tables provided)
-  --   B) Conninfo+snapshottable mode (legacy/default)
-  ----------------------------------------------------------------------
   CREATE TEMP TABLE IF NOT EXISTS tmp_snap_list (
     db    text NOT NULL,
     schem text,     -- NULL => item didn’t specify schema
@@ -233,40 +119,6 @@ BEGIN
     END IF;
   END IF;
 
-  ----------------------------------------------------------------------
-  -- Resolve case strategy for table/column names
-  -- p_case_strategy: 'lower' | 'upper' | 'asis'
-  -- Backward compatibility:
-  --   - NULL/empty: use p_lower_names (true => lower, false => asis)
-  ----------------------------------------------------------------------
-  IF p_case_strategy IS NULL OR btrim(p_case_strategy) = '' THEN
-    IF p_lower_names THEN
-      v_case_strategy := 'lower';
-    ELSE
-      v_case_strategy := 'asis';
-    END IF;
-  ELSE
-    v_case_strategy := lower(btrim(p_case_strategy));
-    IF v_case_strategy NOT IN ('lower','upper','asis') THEN
-      RAISE EXCEPTION 'Invalid p_case_strategy: %, expected lower|upper|asis', p_case_strategy;
-    END IF;
-  END IF;
-
-  -- Column name expression for dynamic SQL (Postgres side)
-  IF v_case_strategy = 'lower' THEN
-    v_colname_expr := 'lower(c.column_name)';
-  ELSIF v_case_strategy = 'upper' THEN
-    v_colname_expr := 'upper(c.column_name)';
-  ELSE
-    v_colname_expr := 'c.column_name';
-  END IF;
-
-  -- ensure stage schema
-  EXECUTE format('CREATE SCHEMA IF NOT EXISTS %I', p_stage_schema);
-
-  ----------------------------------------------------------------------
-  -- Base table list from metadata; now RESTRICT to p_desired_schema
-  ----------------------------------------------------------------------
   base_sql := format(
     'SELECT "schema" AS ora_owner, table_name
        FROM %1$I.columns
@@ -304,11 +156,156 @@ BEGIN
     END IF;
   END IF;
 
-  RAISE NOTICE 'base sql = %', base_sql;
+  EXECUTE 'SELECT array_agg(ARRAY[ora_owner, table_name] ORDER BY ora_owner, table_name)
+             FROM (' || base_sql || ') selected' INTO selected;
+  RETURN selected;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION synchdb_create_selected_stage_fts(
+    p_connector_name name, p_desired_db name, p_desired_schema name,
+    p_stage_schema name, p_server_name name, p_lower_names boolean,
+    p_on_exists text, p_offset text, p_source_schema name, p_snapshot_tables text,
+    p_write_dbz_schema_info boolean, p_case_strategy text, p_selected text[],
+    p_continue_on_error boolean DEFAULT true
+) RETURNS void
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  has_oracle_fdw boolean;
+  r              RECORD;
+  v_tbl_pg       text;
+  v_cols_sql     text;
+  v_sel_list     text;
+  v_exists       boolean;
+  v_subquery     text;
+
+  v_conn_type    name;      -- from synchdb_conninfo.data->>'connector' (conninfo mode)
+  v_srcdb        text;      -- default db token (conninfo mode)
+
+  use_explicit   boolean := (p_snapshot_tables IS NOT NULL AND btrim(p_snapshot_tables) <> '');
+  v_ext_db       text;      -- per-table db token for ext_tbname when explicit list is used
+  v_tbl_name_l   text;
+  v_relid        oid;
+
+  -- JSON construction vars
+  v_pk_json      jsonb;
+  v_cols_json    jsonb;
+  v_table_obj    jsonb;
+  v_change_obj   jsonb;
+  v_msg_json     jsonb;
+  v_ts_ms        bigint;
+
+  -- per-connector schema-history table name (sanitized)
+  v_schema_tbl   text;
+
+  -- error table vars (existence check only)
+  v_err_tbl_ident  text;
+  v_err_tbl_exists boolean := false;
+  v_tbl_display text;
+  err_state         text;
+  err_msg           text;
+  err_detail        text;
+  err_context       text;
+
+  -- case strategy: 'lower' | 'upper' | 'asis'
+  v_case_strategy text;
+  -- expression used for column name in dynamic SQL (e.g., 'lower(c.column_name)')
+  v_colname_expr  text;
+
+  -- possible offsets
+  v_offset_json jsonb;
+  v_scn          numeric;    -- oracle
+  v_binlog_file  text;       -- mysql
+  v_binlog_pos   bigint;     -- mysql
+  v_ts_sec       bigint;     -- mysql
+BEGIN
+
+  IF p_offset IS NOT NULL AND btrim(p_offset) <> '' THEN
+    v_offset_json := p_offset::jsonb;
+  ELSE
+    v_offset_json := NULL;
+  END IF;
+
   ----------------------------------------------------------------------
-  -- Create (or replace) the stage foreign tables
+  -- Prepare per-connector schema-history table (if requested)
   ----------------------------------------------------------------------
-  FOR r IN EXECUTE base_sql || ' ORDER BY ora_owner, table_name'
+  IF p_write_dbz_schema_info THEN
+    v_schema_tbl :=
+      format('schema_history_%s',
+             regexp_replace(lower(p_connector_name::text), '[^a-z0-9_]', '_', 'g'));
+
+    -- single-column table: line TEXT
+    EXECUTE format(
+      'CREATE TABLE IF NOT EXISTS %I.%I (
+         line  text NOT NULL
+       )',
+      'public', v_schema_tbl
+    );
+
+    -- truncate at start so each run produces a clean set
+    -- EXECUTE format('TRUNCATE TABLE %I.%I', 'public', v_schema_tbl);
+  END IF;
+
+  ----------------------------------------------------------------------
+  -- Per-connector error table identifier (for cleanup in retry mode)
+  ----------------------------------------------------------------------
+  v_err_tbl_ident :=
+      'synchdb_fdw_snapshot_errors_'
+      || regexp_replace(lower(p_connector_name::text), '[^a-z0-9_]', '_', 'g');
+
+  IF use_explicit OR NOT p_continue_on_error THEN
+    -- A complete locked retry supersedes the old per-table retry list.
+    SELECT EXISTS (
+      SELECT 1
+      FROM pg_class c
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = 'public' AND c.relname = v_err_tbl_ident
+    ) INTO v_err_tbl_exists;
+    IF v_err_tbl_exists AND NOT p_continue_on_error AND NOT use_explicit THEN
+      EXECUTE format('DELETE FROM public.%I WHERE connector_name = $1', v_err_tbl_ident)
+        USING p_connector_name;
+    END IF;
+  END IF;
+
+  SELECT (data->>'connector')::name, data->>'srcdb'
+    INTO STRICT v_conn_type, v_srcdb FROM synchdb_conninfo WHERE name = p_connector_name;
+  IF NULLIF(v_srcdb, '') IS NULL THEN
+    RAISE EXCEPTION 'synchdb_conninfo[%]: data->>srcdb is missing/empty', p_connector_name;
+  END IF;
+
+  -- Resolve case strategy for table/column names
+  -- p_case_strategy: 'lower' | 'upper' | 'asis'
+  -- Backward compatibility:
+  --   - NULL/empty: use p_lower_names (true => lower, false => asis)
+  ----------------------------------------------------------------------
+  IF p_case_strategy IS NULL OR btrim(p_case_strategy) = '' THEN
+    IF p_lower_names THEN
+      v_case_strategy := 'lower';
+    ELSE
+      v_case_strategy := 'asis';
+    END IF;
+  ELSE
+    v_case_strategy := lower(btrim(p_case_strategy));
+    IF v_case_strategy NOT IN ('lower','upper','asis') THEN
+      RAISE EXCEPTION 'Invalid p_case_strategy: %, expected lower|upper|asis', p_case_strategy;
+    END IF;
+  END IF;
+
+  -- Column name expression for dynamic SQL (Postgres side)
+  IF v_case_strategy = 'lower' THEN
+    v_colname_expr := 'lower(c.column_name)';
+  ELSIF v_case_strategy = 'upper' THEN
+    v_colname_expr := 'upper(c.column_name)';
+  ELSE
+    v_colname_expr := 'c.column_name';
+  END IF;
+
+  -- ensure stage schema
+  EXECUTE format('CREATE SCHEMA IF NOT EXISTS %I', p_stage_schema);
+
+  FOR r IN SELECT p_selected[i][1] AS ora_owner, p_selected[i][2] AS table_name
+             FROM generate_subscripts(p_selected, 1) AS i ORDER BY i
   LOOP
 
   BEGIN
@@ -478,7 +475,7 @@ BEGIN
 		EXECUTE format(
 			'CREATE FOREIGN TABLE %I.%I (%s) SERVER %I OPTIONS (dbname %L, table_name %L)',
 			p_stage_schema, v_tbl_pg, v_cols_sql, p_server_name,
-			lower(p_desired_schema::text), r.table_name
+			r.ora_owner, r.table_name
 		);
 
 		RAISE NOTICE 'Created MySQL FT %.% -> %.% on %',
@@ -851,6 +848,9 @@ BEGIN
       USING v_msg_json::text;
     END IF;
   EXCEPTION WHEN OTHERS THEN
+    IF NOT p_continue_on_error THEN
+      RAISE;
+    END IF;
     RAISE WARNING 'an error has occured while creating a table schema';
     EXECUTE format(
             'CREATE TABLE IF NOT EXISTS %I.%I (
@@ -962,6 +962,31 @@ BEGIN
     RAISE NOTICE 'Snapshot-retry cleanup: pruned stale errors for tables dropped in Oracle (if any).';
   END IF;
 
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION synchdb_create_stage_fts(
+    p_connector_name        name,                         -- connector name for attribute rows
+    p_desired_db            name,                         -- db token to match entries in snapshottable
+    p_desired_schema        name,                         -- schema to match when entry includes schema
+    p_stage_schema          name DEFAULT 'ora_stage'::name, -- target schema in Postgres
+    p_server_name           name DEFAULT 'oracle'::name,  -- oracle_fdw server name
+    p_lower_names           boolean DEFAULT true,         -- legacy: lower-case PG table/column names
+    p_on_exists             text DEFAULT 'replace',       -- 'replace' | 'drop' | 'skip'
+    p_offset                text DEFAULT NULL,            -- offset like scn, binlog pos..etc
+    p_source_schema         name DEFAULT 'ora_obj'::name, -- metadata source schema (…columns)
+    p_snapshot_tables       text DEFAULT NULL,            -- CSV of db.schema.table; when set, bypass conninfo
+    p_write_dbz_schema_info boolean DEFAULT false,        -- when true, store Debezium schema-history JSON
+    p_case_strategy         text DEFAULT 'asis'           -- 'upper' | 'lower' | 'asis' (table/column casing)
+) RETURNS void
+LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM synchdb_create_selected_stage_fts(
+      p_connector_name, p_desired_db, p_desired_schema, p_stage_schema, p_server_name,
+      p_lower_names, p_on_exists, p_offset, p_source_schema, p_snapshot_tables,
+      p_write_dbz_schema_info, p_case_strategy,
+      synchdb_fdw_selected_tables(p_connector_name, p_desired_db, p_desired_schema,
+                               p_source_schema, p_snapshot_tables));
 END;
 $$;
 

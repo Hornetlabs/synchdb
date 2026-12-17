@@ -48,7 +48,29 @@ def fdw_engine(pg_cursor):
     update_guc_conf(pg_cursor, "synchdb.snapshot_engine", "'debezium'", True)
 
 
-def test_FailThenRetryFDW(pg_cursor, dbvendor, fdw_engine, target):
+@pytest.fixture(params=[False, True], ids=["default", "skip_failed_tables"])
+def locked_copy_policy(request, pg_cursor, dbvendor):
+    if not request.param:
+        yield False
+        return
+    if dbvendor not in ("mysql", "sqlserver"):
+        pytest.skip("source table locks apply to MySQL and SQL Server")
+    settings = {
+        "synchdb.fdw_snapshot_lock_tables": "on",
+        "synchdb.fdw_migrate_with_subtx": "off",
+        "synchdb.fdw_snapshot_skip_failed_tables": "on",
+    }
+    previous = {key: run_pg_query_one(pg_cursor, f"SHOW {key}")[0] for key in settings}
+    try:
+        for key, value in settings.items():
+            update_guc_conf(pg_cursor, key, value, True)
+        yield True
+    finally:
+        for key, value in previous.items():
+            update_guc_conf(pg_cursor, key, value, True)
+
+
+def test_FailThenRetryFDW(pg_cursor, dbvendor, fdw_engine, target, locked_copy_policy):
     if dbvendor == "mysql" and target.key == "ivorysql5":
         pytest.skip("TODO: IvorySQL 5.4 not support mysql_fdw yet")
 
@@ -114,6 +136,13 @@ def test_FailThenRetryFDW(pg_cursor, dbvendor, fdw_engine, target):
     ret = run_pg_query(pg_cursor, f"SELECT * FROM synchdb_fdw_snapshot_errors_{name};")
     assert len(ret) == 1
     assert ret[0][1] == failed_source_table_full_name
+    for i in (0, 2):
+        assert run_pg_query_one(pg_cursor, f"SELECT order_id FROM {dbname}.bad_table_{i}") == (BIG_VALUE,)
+    assert run_pg_query_one(pg_cursor, f"SELECT count(*) FROM {dbname}.bad_table_1") == (0,)
+
+    if locked_copy_policy:
+        # A locked retry must read even the successful tables at the fresh cutoff.
+        run_remote_query(dbvendor, "UPDATE bad_table_0 SET order_id = 42 WHERE id = 0")
 
     # 3. remove objmap then resume connector
     run_pg_query(pg_cursor, f"SELECT synchdb_del_objmap('{name}','datatype','{dbname}.bad_table_1.order_id');")
@@ -124,6 +153,8 @@ def test_FailThenRetryFDW(pg_cursor, dbvendor, fdw_engine, target):
 
     ret = run_pg_query_one(pg_cursor, f"SELECT * from {dbname}.bad_table_1;")
     assert ret[1] == BIG_VALUE
+    if locked_copy_policy:
+        assert run_pg_query_one(pg_cursor, f"SELECT order_id FROM {dbname}.bad_table_0") == (42,)
 
     stop_and_delete_synchdb_connector(pg_cursor, name)
     drop_default_pg_schema(pg_cursor, dbvendor)

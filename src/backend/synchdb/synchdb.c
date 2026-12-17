@@ -126,6 +126,8 @@ int olr_read_timeout_ms = 5000;
 int synchdb_snapshot_engine = ENGINE_DEBEZIUM;
 int cdc_start_delay_ms = 0;
 bool synchdb_fdw_use_subtx = true;
+static bool fdw_snapshot_lock_tables;
+static bool fdw_snapshot_skip_failed_tables;
 int synchdb_letter_casing_strategy = LCS_NORMALIZE_LOWERCASE;
 
 static const struct config_enum_entry letter_casing_strategies[] =
@@ -3767,7 +3769,11 @@ launch_fdw_based_snapshot(ConnectorType connectorType, ConnectionInfo *connInfo,
 	char * tbl_list = NULL;
 	char * err_offset = NULL;
 
-	ret = ra_get_fdw_snapshot_err_table_list(connInfo->name, &tbl_list, &ntables, &err_offset);
+	/* A locked data snapshot must retry all tables at a fresh source cutoff. */
+	if (!(fdw_snapshot_lock_tables &&
+		  (connectorType == TYPE_MYSQL || connectorType == TYPE_SQLSERVER) &&
+		  !(connInfo->flag & CONNFLAG_SCHEMA_SYNC_MODE) && strcasecmp(snapshotMode, "no_data") != 0))
+		ret = ra_get_fdw_snapshot_err_table_list(connInfo->name, &tbl_list, &ntables, &err_offset);
 
 	if (ntables > 0 && tbl_list != NULL && err_offset != NULL)
 	{
@@ -4541,6 +4547,14 @@ _PG_init(void)
 							PGC_SIGHUP,
 							0,
 							NULL, NULL, NULL);
+
+	DefineCustomBoolVariable("synchdb.fdw_snapshot_lock_tables",
+							 "Hold read locks on MySQL and SQL Server source tables during FDW data snapshots.",
+							 NULL, &fdw_snapshot_lock_tables, false, PGC_SUSET, 0, NULL, NULL, NULL);
+
+	DefineCustomBoolVariable("synchdb.fdw_snapshot_skip_failed_tables",
+							 "Continue an FDW data snapshot after a table copy fails and keep successful tables.",
+							 NULL, &fdw_snapshot_skip_failed_tables, false, PGC_SUSET, 0, NULL, NULL, NULL);
 
 	DefineCustomBoolVariable("synchdb.fdw_migrate_with_subtx",
 							 "whether or not to use subtransaction for per table migration",

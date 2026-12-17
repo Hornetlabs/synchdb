@@ -3,6 +3,7 @@ import time
 from datetime import datetime
 from common import run_pg_query, run_pg_query_one, run_remote_query, create_synchdb_connector, getConnectorName, getDbname, verify_default_type_mappings, stop_and_delete_synchdb_connector, drop_default_pg_schema, create_and_start_synchdb_connector, update_guc_conf, getSchema, drop_repslot_and_pub, restart_remote_db
 
+import psycopg2
 import pytest
 
 
@@ -216,6 +217,93 @@ def test_InitialSnapshotDBZ(pg_cursor, dbvendor):
     stop_and_delete_synchdb_connector(pg_cursor, name)
     drop_default_pg_schema(pg_cursor, dbvendor)
     drop_repslot_and_pub(dbvendor, name, "postgres")
+
+
+@pytest.mark.parametrize("scenario", ["off", "on", "disconnect"])
+def test_fdw_snapshot_selected_table_locks(pg_cursor, dbvendor, scenario):
+    if dbvendor not in ("mysql", "sqlserver"):
+        pytest.skip("source table locks apply to MySQL and SQL Server")
+    fdw = "mysql_fdw" if dbvendor == "mysql" else "tds_fdw"
+    pg_cursor.execute("SELECT 1 FROM pg_available_extensions WHERE name = %s", (fdw,))
+    if pg_cursor.fetchone() is None:
+        pytest.skip(f"{fdw} is not installed")
+
+    db = getDbname(dbvendor).lower()
+    schema = getSchema(dbvendor) or db
+    locking = "off" if scenario == "off" else "on"
+    name = f"{dbvendor}_locks_{scenario}"
+    if dbvendor == "mysql":
+        lock_query = """
+            SELECT object_name, processlist_id FROM performance_schema.metadata_locks l
+              JOIN performance_schema.threads t ON t.thread_id = l.owner_thread_id
+             WHERE object_schema = DATABASE() AND object_type = 'TABLE'
+               AND lock_status = 'GRANTED' AND lock_type = 'SHARED_READ_ONLY'
+        """
+    else:
+        lock_query = """
+            SELECT OBJECT_NAME(resource_associated_entity_id), request_session_id
+              FROM sys.dm_tran_locks
+             WHERE resource_database_id = DB_ID() AND resource_type = 'OBJECT'
+               AND request_status = 'GRANT' AND request_mode = 'S'
+               AND OBJECT_SCHEMA_NAME(resource_associated_entity_id) = 'dbo'
+        """
+
+    guc = "synchdb.fdw_snapshot_lock_tables"
+    old_locks = run_pg_query_one(pg_cursor, "SHOW synchdb.fdw_snapshot_lock_tables")[0]
+    old_engine = run_pg_query_one(pg_cursor, "SHOW synchdb.snapshot_engine")[0]
+    assert create_synchdb_connector(pg_cursor, dbvendor, name)[0] == 0
+    try:
+        update_guc_conf(pg_cursor, guc, locking, True)
+        update_guc_conf(pg_cursor, "synchdb.snapshot_engine", "'fdw'", True)
+        tables = f"{schema}.orders,{schema}.products"
+        pg_cursor.execute(
+            "UPDATE synchdb_conninfo SET data = jsonb_set(data, '{table}', to_jsonb(%s::text)) "
+            "WHERE name = %s", (tables, name))
+        pg_cursor.execute(f"CREATE SCHEMA IF NOT EXISTS {db}")
+        pg_cursor.execute(f"CREATE TABLE {db}.orders (dummy int)")
+        pg_cursor.execute(f"INSERT INTO {db}.orders VALUES (719)")
+
+        # Hold the worker at destination table replacement, after it read the cutoff.
+        blocker = psycopg2.connect(pg_cursor.connection.dsn)
+        try:
+            with blocker.cursor() as cur:
+                cur.execute(f"LOCK TABLE {db}.orders IN ACCESS SHARE MODE")
+            pg_cursor.execute("SELECT synchdb_start_engine_bgw(%s, 'initial')", (name,))
+            assert pg_cursor.fetchone()[0] == 0
+            wait_for_pg_row(pg_cursor,
+                f"SELECT 1 FROM pg_locks WHERE relation = '{db}.orders'::regclass AND NOT granted")
+            held = run_remote_query(dbvendor, lock_query)
+            assert {row[0] for row in held} == ({"orders", "products"} if locking == "on" else set())
+            if scenario == "disconnect":
+                session_id, = {int(row[1]) for row in held}
+                run_remote_query(dbvendor, f"KILL {session_id}")
+        finally:
+            blocker.close()
+
+        if scenario == "disconnect":
+            wait_for_pg_row(pg_cursor, f"""
+                SELECT 1 FROM synchdb_state_view
+                WHERE name = '{name}' AND pid <= 0 AND state = 'stopped'
+            """)
+            assert run_pg_query_one(pg_cursor, f"SELECT dummy FROM {db}.orders") == (719,)
+            assert run_pg_query_one(pg_cursor, f"SELECT to_regclass('{db}.products')") == (None,)
+            pg_cursor.execute("SELECT synchdb_start_engine_bgw(%s, 'initial')", (name,))
+            assert pg_cursor.fetchone()[0] == 0
+            # The old worker's error remains visible until the new worker initializes.
+            wait_for_pg_row(pg_cursor, f"""
+                SELECT 1 FROM synchdb_state_view
+                WHERE name = '{name}' AND pid > 0 AND state <> 'stopped'
+            """)
+        wait_for_connector_cdc(pg_cursor, name)
+        assert not run_remote_query(dbvendor, lock_query)
+        for table in ("orders", "products"):
+            expected = int(run_remote_query(dbvendor, f"SELECT count(*) FROM {table}")[0][0])
+            assert run_pg_query_one(pg_cursor, f"SELECT count(*) FROM {db}.{table}")[0] == expected
+    finally:
+        stop_and_delete_synchdb_connector(pg_cursor, name)
+        drop_default_pg_schema(pg_cursor, dbvendor)
+        update_guc_conf(pg_cursor, guc, old_locks, True)
+        update_guc_conf(pg_cursor, "synchdb.snapshot_engine", f"'{old_engine}'", True)
 
 
 def test_InitialSnapshotFDW(pg_cursor, dbvendor):

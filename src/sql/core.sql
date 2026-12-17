@@ -264,3 +264,12 @@ CREATE OR REPLACE FUNCTION synchdb_set_snapstats(name, bigint, bigint, bigint, b
 AS '$libdir/synchdb'
 LANGUAGE C IMMUTABLE STRICT;
 
+
+-- Internal source sessions used by the FDW snapshot worker.
+CREATE FUNCTION synchdb_fdw_lock_tables(oid, text[])
+RETURNS void AS 'MODULE_PATHNAME', 'synchdb_fdw_lock_tables' LANGUAGE C STRICT VOLATILE;
+
+CREATE FUNCTION synchdb_fdw_unlock_tables()
+RETURNS void AS 'MODULE_PATHNAME', 'synchdb_fdw_unlock_tables' LANGUAGE C VOLATILE;
+
+REVOKE ALL ON FUNCTION synchdb_fdw_lock_tables(oid, text[]), synchdb_fdw_unlock_tables() FROM PUBLIC;

@@ -1593,7 +1593,9 @@ int
 ra_get_fdw_snapshot_err_table_list(const char *name, char **out, int *numout, char **offset_out)
 {
 	int ret = -1;
-	StringInfoData strinfo;
+	Oid argtype = TEXTOID;
+	Datum connector;
+	char *query;
 	char *agg_tbls = NULL;
 	char *offset_txt  = NULL;
 	bool skiptx = false;
@@ -1605,14 +1607,6 @@ ra_get_fdw_snapshot_err_table_list(const char *name, char **out, int *numout, ch
 	if (offset_out)
 		*offset_out = NULL;
 
-	initStringInfo(&strinfo);
-	appendStringInfo(&strinfo,
-			"SELECT string_agg(tbl, ',' ORDER BY tbl) AS failed_tables, "
-			"max(err_offset) AS err_offset "
-			"FROM synchdb_fdw_snapshot_errors_%s "
-			"WHERE connector_name = '%s'",
-			name, name);
-
 	if (IsTransactionOrTransactionBlock())
 		skiptx = true;
 
@@ -1622,21 +1616,27 @@ ra_get_fdw_snapshot_err_table_list(const char *name, char **out, int *numout, ch
 		PushActiveSnapshot(GetTransactionSnapshot());
 	}
 
-	PG_TRY();
+	if (SPI_connect() != SPI_OK_CONNECT)
+		elog(ERROR, "SPI_connect failed");
+
+	/* Match the error table identifier used by the snapshot SQL. */
+	connector = CStringGetTextDatum(name);
+	ret = SPI_execute_with_args(
+			"SELECT oid::regclass::text FROM pg_catalog.pg_class "
+			"WHERE relnamespace = 'public'::regnamespace AND relname = "
+			"('synchdb_fdw_snapshot_errors_' || regexp_replace(lower($1), '[^a-z0-9_]', '_', 'g'))::name",
+			1, &argtype, &connector, NULL, true, 1);
+	if (ret != SPI_OK_SELECT)
+		elog(ERROR, "could not look up FDW snapshot error table");
+	if (SPI_processed == 1)
 	{
-		if (SPI_connect() != SPI_OK_CONNECT)
-		{
-			elog(WARNING, "SPI_connect failed");
-			goto cleanup_tx;
-		}
+		char *table = SPI_getvalue(SPI_tuptable->vals[0], SPI_tuptable->tupdesc, 1);
 
-		ret = SPI_execute(strinfo.data, true, 0);
-		if (ret != SPI_OK_SELECT || SPI_tuptable == NULL)
-		{
-			SPI_finish();
-			goto cleanup_tx;
-		}
-
+		query = psprintf("SELECT string_agg(tbl, ',' ORDER BY tbl), max(err_offset) "
+						 "FROM %s WHERE connector_name = $1::name", table);
+		ret = SPI_execute_with_args(query, 1, &argtype, &connector, NULL, true, 1);
+		if (ret != SPI_OK_SELECT)
+			elog(ERROR, "could not read FDW snapshot errors");
 		if (SPI_processed == 1)
 		{
 			MemoryContext oldctx = MemoryContextSwitchTo(TopMemoryContext);
@@ -1660,33 +1660,15 @@ ra_get_fdw_snapshot_err_table_list(const char *name, char **out, int *numout, ch
 			MemoryContextSwitchTo(oldctx);
 		}
 
-		SPI_finish();
-		ret = 0;
 	}
-	PG_CATCH();
-	{
-		SPI_finish();
-		FlushErrorState();
-
-		if (!skiptx)
-		{
-			PopActiveSnapshot();
-			CommitTransactionCommand();
-		}
-		pfree(strinfo.data);
-		return -1;
-	}
-	PG_END_TRY();
-
-cleanup_tx:
+	SPI_finish();
 	if (!skiptx)
 	{
 		PopActiveSnapshot();
 		CommitTransactionCommand();
 	}
 
-	pfree(strinfo.data);
-	return ret;
+	return 0;
 }
 
 int

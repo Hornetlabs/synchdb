@@ -35,6 +35,7 @@ REGRESS_OPTS = --inputdir=./src/test/regress --outputdir=./src/test/regress/resu
 WITH_OLR ?= 0
 
 OBJS = src/backend/synchdb/synchdb.o \
+       src/backend/synchdb/source_lock.o \
        src/backend/converter/format_converter.o \
        src/backend/converter/debezium_event_handler.o \
        src/backend/executor/replication_agent.o
