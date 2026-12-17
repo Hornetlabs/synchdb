@@ -6,10 +6,10 @@ weight: 30
 Es muy sencillo comenzar a usar SynchDB para realizar replicación de datos desde bases de datos heterogéneas a PostgreSQL, siempre que tenga la información de conexión correcta para sus bases de datos heterogéneas.
 
 ## Instalar la Extensión SynchDB
-La extensión SynchDB requiere pgcrypto para cifrar ciertos datos sensibles de credenciales. Asegúrese de que esté instalado antes de instalar SynchDB. Alternativamente, puede incluir la cláusula `CASCADE` en `CREATE EXTENSION` para instalar automáticamente las dependencias:
+Para instalar SynchDB, ejecute el siguiente comando.
 
 ```sql
-CREATE EXTENSION synchdb CASCADE;
+CREATE EXTENSION synchdb;
 ```
 
 ## Crear una Información de Conexión
@@ -82,7 +82,7 @@ SELECT
 * El certificado X509 definido por el usuario y la clave privada para la conexión TLS a la base de datos remota serán compatibles en un futuro cercano. Mientras tanto, asegúrese de que la configuración TLS esté configurada como opcional.
 
 ## Verificar la Información de Conexión Creada
-Toda la información de conexión se crea en la tabla `synchdb_conninfo`. Podemos ver su contenido y hacer modificaciones según sea necesario. Tenga en cuenta que la contraseña de las credenciales de usuario está cifrada por pgcrypto usando una clave que solo conoce synchdb. Así que por favor no modifique el campo de contraseña o puede descifrarse incorrectamente si se manipula. Vea a continuación un ejemplo de salida:
+SynchDB almacena las contraseñas cifradas en `synchdb_conninfo`. Para utilizar una clave propia, configure `synchdb.master_key_file` con la ruta de un archivo de una sola línea, propiedad de la cuenta de PostgreSQL y con permisos 0600, y recargue la configuración. Si el parámetro está vacío, se utiliza la clave histórica de conocimiento público. El siguiente ejemplo muestra los datos almacenados.
 
 ```sql
 postgres=# \x

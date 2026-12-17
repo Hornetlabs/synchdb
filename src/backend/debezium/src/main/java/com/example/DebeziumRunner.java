@@ -272,9 +272,7 @@ public class DebeziumRunner {
 			logger.warn("captureOnlySelectedTableDDL = " + this.captureOnlySelectedTableDDL);
 			logger.warn("sslmode = " + this.sslmode);
 			logger.warn("sslKeystore = " + this.sslKeystore);
-			logger.warn("sslKeystorePass = " + this.sslKeystorePass);
 			logger.warn("sslTruststore = " + this.sslTruststore);
-			logger.warn("sslTruststorePass = " + this.sslTruststorePass);
 			logger.warn("logLevel = " + this.logLevel);
 			logger.warn("snapshottable = " + this.snapshottable);
 			logger.warn("logminerStreamMode = " + this.logminerStreamMode);

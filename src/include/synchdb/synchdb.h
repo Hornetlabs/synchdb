@@ -75,7 +75,6 @@
 #define SYNCHDB_OFFSET_FILE_PATTERN "pg_synchdb/%s_%s_%s_offsets.dat"
 #define SYNCHDB_SCHEMA_FILE_PATTERN "pg_synchdb/%s_%s_%s_schemahistory.dat"
 #define SYNCHDB_INFINISPAN_DIR "pg_synchdb/ispn_%s_%s"
-#define SYNCHDB_SECRET "930e62fb8c40086c23f543357a023c0c"
 #define SYNCHDB_CONNINFO_TABLE "synchdb_conninfo"
 #define SYNCHDB_ATTRIBUTE_TABLE "synchdb_attribute"
 #define SYNCHDB_OBJECT_MAPPING_TABLE "synchdb_objmap"
@@ -258,9 +257,9 @@ typedef struct _ExtraConnectionInfo
 {
 	char ssl_mode[SYNCHDB_CONNINFO_NAME_SIZE];
 	char ssl_keystore[SYNCHDB_CONNINFO_KEYSTORE_SIZE];
-	char ssl_keystore_pass[SYNCHDB_CONNINFO_PASSWORD_SIZE];
+	char ssl_keystore_pass[SYNCHDB_CONNINFO_PASSWORD_SIZE + 1];
 	char ssl_truststore[SYNCHDB_CONNINFO_KEYSTORE_SIZE];
-	char ssl_truststore_pass[SYNCHDB_CONNINFO_PASSWORD_SIZE];
+	char ssl_truststore_pass[SYNCHDB_CONNINFO_PASSWORD_SIZE + 1];
 } ExtraConnectionInfo;
 
 /**
@@ -282,9 +281,9 @@ typedef struct _JMXConnectionInfo
 	/* JMX ssl options */
 	bool jmx_ssl;
 	char jmx_ssl_keystore[SYNCHDB_CONNINFO_KEYSTORE_SIZE];
-	char jmx_ssl_keystore_pass[SYNCHDB_CONNINFO_PASSWORD_SIZE];
+	char jmx_ssl_keystore_pass[SYNCHDB_CONNINFO_PASSWORD_SIZE + 1];
 	char jmx_ssl_truststore[SYNCHDB_CONNINFO_KEYSTORE_SIZE];
-	char jmx_ssl_truststore_pass[SYNCHDB_CONNINFO_PASSWORD_SIZE];
+	char jmx_ssl_truststore_pass[SYNCHDB_CONNINFO_PASSWORD_SIZE + 1];
 
 	/* JMX exporter options */
 	char jmx_exporter[SYNCHDB_METADATA_PATH_SIZE];
@@ -316,7 +315,7 @@ typedef struct _FdwConnectionInfo
 	char ssl_cert[SYNCHDB_CONNINFO_KEYSTORE_SIZE];
 	char ssl_key[SYNCHDB_CONNINFO_KEYSTORE_SIZE];
 	char ssl_rootcert[SYNCHDB_CONNINFO_KEYSTORE_SIZE];
-	char ssl_cipher[SYNCHDB_CONNINFO_NAME_SIZE];
+	char ssl_cipher[SYNCHDB_CONNINFO_NAME_SIZE + 1];
 } FdwConnectionInfo;
 
 /**
@@ -368,7 +367,7 @@ typedef struct _ConnectionInfo
     char hostname[SYNCHDB_CONNINFO_HOSTNAME_SIZE];
     unsigned int port;
     char user[SYNCHDB_CONNINFO_USERNAME_SIZE];
-    char pwd[SYNCHDB_CONNINFO_PASSWORD_SIZE];
+    char pwd[SYNCHDB_CONNINFO_PASSWORD_SIZE + 1];
 	char srcdb[SYNCHDB_CONNINFO_DB_NAME_SIZE];
 	char srcschema[SYNCHDB_CONNINFO_DB_NAME_SIZE];
 	char dstdb[SYNCHDB_CONNINFO_DB_NAME_SIZE];
@@ -489,6 +488,9 @@ typedef struct _ObjectMap
 } ObjectMap;
 
 /* Function prototypes */
+void synchdb_init_credentials(void);
+bytea *synchdb_encrypt_password(const char *value);
+char *synchdb_decrypt_password(bytea *packet, const char *key_override);
 const char * get_shm_connector_name(ConnectorType type);
 pid_t get_shm_connector_pid(int connectorId);
 void set_shm_connector_pid(int connectorId, pid_t pid);

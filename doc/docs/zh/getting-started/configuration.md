@@ -7,6 +7,7 @@ SynchDB 在 postgresql.conf 中支持以下 GUC 变量。这些是适用于 Sync
 
 | GUC 变量 | 类型 | 默认值 | 描述 |
 |-|-|-|-|
+| synchdb.master_key_file | string | 空 | 连接器主密钥文件路径。文件由 PostgreSQL 服务账户拥有，权限为 0600，内容是一行密钥。设置路径后重载 PostgreSQL。留空时使用旧版公开的默认密钥。 |
 | synchdb.naptime | integer | 100 | 从 Debezium runner 引擎轮询数据的时间间隔（毫秒） |
 | synchdb.dml_use_spi | boolean | false | 是否使用 SPI 处理 DML 操作 |
 | synchdb.synchdb_auto_launcher | boolean | true | 是否自动启动活跃的 SynchDB 连接器工作进程。此选项仅在 SynchDB 被包含在 `shared_preload_library` GUC 选项中时生效 |

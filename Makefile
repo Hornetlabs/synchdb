@@ -29,13 +29,14 @@ EXTRA_CLEAN += synchdb--1.0.sql.tmp
 PGFILEDESC = "synchdb - allows logical replication with heterogeneous databases"
 
 REGRESS = synchdb
-REGRESS_OPTS = --inputdir=./src/test/regress --outputdir=./src/test/regress/results --load-extension=pgcrypto
+REGRESS_OPTS = --inputdir=./src/test/regress --outputdir=./src/test/regress/results
 
 # flag to build with native openlog replicator connector support
 WITH_OLR ?= 0
 
 OBJS = src/backend/synchdb/synchdb.o \
        src/backend/synchdb/source_lock.o \
+       src/backend/synchdb/credentials.o \
        src/backend/converter/format_converter.o \
        src/backend/converter/debezium_event_handler.o \
        src/backend/executor/replication_agent.o
@@ -70,6 +71,7 @@ JDK_LIB_PATH := $(JDK_HOME_PATH)/lib/server
 PG_CFLAGS = -I$(JDK_INCLUDE_PATH) -I$(JDK_INCLUDE_PATH_OS) -I./src/include -I${PROTOBUF_C_INCLUDE_DIR}
 PG_CPPFLAGS = -I$(JDK_INCLUDE_PATH) -I$(JDK_INCLUDE_PATH_OS) -I./src/include -I${PROTOBUF_C_INCLUDE_DIR}
 PG_LDFLAGS = -L$(JDK_LIB_PATH) -ljvm
+SHLIB_LINK += -lcrypto
 
 
 ifeq ($(WITH_OLR),1)

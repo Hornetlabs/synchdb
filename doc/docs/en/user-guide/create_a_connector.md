@@ -35,8 +35,6 @@ SynchDb supports these connector types:
 
 ## **Check Created Connectors**
 
-Created connectors are shown in the table `synchdb_conninfo`. We are free to view its content and make modification as required. Please note that the password of a user credential is encrypted by pgcrypto using a key only known to synchdb. So please do not modify the password field directly as it will be decrypted incorrectly if tempered. See below for an example output:
-
 ```sql
 postgres=# \x
 Expanded display is on.
