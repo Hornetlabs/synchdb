@@ -44,7 +44,7 @@ This architecture allows PostgreSQL to leverage the rich ecosystem of Debezium c
 ## **Required Third Party Libraries and extensions**
 
 - Java Runtime Environment（JRE) 17 or above
-- pgcrypto extension - for encrypt and decrypt credentials
+- OpenSSL libcrypto for connector credential encryption
 
 ## **Optional Third Party Libraries and extensions**
 

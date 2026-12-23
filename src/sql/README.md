@@ -48,7 +48,4 @@ names remain callable through wrappers with the same argument names, types,
 and defaults. Historical default schema and server names are intentionally
 unchanged, including on the new entry points.
 
-Installing the generated file does not change functions in databases where the
-extension is already installed. Changes for an existing released version still
-need an extension upgrade script; splitting source files does not replace that
-mechanism.
+PostgreSQL loads these definitions when `CREATE EXTENSION synchdb` runs in a database.
