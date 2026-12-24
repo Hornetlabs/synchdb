@@ -9,6 +9,7 @@
 #include "fmgr.h"
 #include "miscadmin.h"
 #include "catalog/namespace.h"
+#include "catalog/pg_type.h"
 #include "utils/rel.h"
 #include "utils/builtins.h"
 #include "utils/memutils.h"
@@ -317,8 +318,11 @@ deriveLogicalMessage(Jsonb ** jb)
 	StringInfoData strinfo;
 	Jsonb * tableChanges = NULL;
 	Jsonb * ddl_jb = NULL;
-    JsonbParseState *state = NULL;
-    JsonbValue * out;
+#if SYNCHDB_PG_MAJOR_VERSION >= 1900
+	JsonbInState state = {0};
+#else
+	JsonbParseState *state = NULL;
+#endif
     JsonbValue v;
     ArrayType * path = NULL;
     Datum elems[2] = { CStringGetTextDatum("payload"), CStringGetTextDatum("tableChanges") };
@@ -368,13 +372,17 @@ deriveLogicalMessage(Jsonb ** jb)
 	    pfree(tmpout);
 
 	/* turn this ddl_jb to tableChanges array with just one value */
-	out = pushJsonbValue(&state, WJB_BEGIN_ARRAY, NULL);
+	pushJsonbValue(&state, WJB_BEGIN_ARRAY, NULL);
 	v.type = jbvBinary;
 	v.val.binary.data = &ddl_jb->root;
 	v.val.binary.len  = VARSIZE_ANY_EXHDR(ddl_jb);  /* payload size, excluding varlena header */
-	out = pushJsonbValue(&state, WJB_ELEM, &v);
-	out = pushJsonbValue(&state, WJB_END_ARRAY, NULL);
-	tableChanges = JsonbValueToJsonb(out);
+	pushJsonbValue(&state, WJB_ELEM, &v);
+#if SYNCHDB_PG_MAJOR_VERSION >= 1900
+	pushJsonbValue(&state, WJB_END_ARRAY, NULL);
+	tableChanges = JsonbValueToJsonb(state.result);
+#else
+	tableChanges = JsonbValueToJsonb(pushJsonbValue(&state, WJB_END_ARRAY, NULL));
+#endif
 
 	/* put tableChange array to original jb */
 	path = construct_array(elems, 2, TEXTOID, -1, false, TYPALIGN_INT);

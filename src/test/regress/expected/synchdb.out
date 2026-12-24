@@ -13,6 +13,12 @@ synchdb_objmap|r
 synchdb_snapstats|v
 synchdb_state_view|v
 (8 rows)
+-- Exercise both hand-built tuple descriptors even when there are no workers.
+SELECT (SELECT count(*) FROM synchdb_state_view) AS states,
+       (SELECT count(*) FROM synchdb_genstats) AS stats \g (format=unaligned)
+states|stats
+0|0
+(1 row)
 -- FDW workflows use the server key and take no passphrase argument.
 SELECT oid::regprocedure AS fdw_function FROM pg_proc
 WHERE pronamespace = current_schema()::regnamespace

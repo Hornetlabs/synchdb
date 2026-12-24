@@ -23,13 +23,16 @@
 #define ORA_GRAMPARSE_H
 
 #include "nodes/parsenodes.h"
+#if PG_VERSION_NUM >= 190000
+#include "pg19_compat.h"
+#endif
 #include "oracle_parser/ora_scanner.h"
 
 /*
  * NB: include ora_gram.h only AFTER including ora_scanner.h, because ora_scanner.h
  * is what #defines YYLTYPE.
  */
-#include "ora_gram.h"
+#include <ora_gram.h>
 
 typedef enum OraBodyStyle
 {

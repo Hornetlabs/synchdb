@@ -19,6 +19,7 @@ jobs:
       pg16_version: '{ "major": "16", "full": "REL_16_9" }'
       pg17_version: '{ "major": "17", "full": "REL_17_6" }'
       pg18_version: '{ "major": "18", "full": "REL_18_0" }'
+      pg19_version: '{ "major": "19", "full": "REL_19_0" }'
     steps:
       - name: set up parameters
         run: echo 'noop'
@@ -33,6 +34,7 @@ jobs:
           - ${{ needs.params.outputs.pg16_version }}
           - ${{ needs.params.outputs.pg17_version }}
           - ${{ needs.params.outputs.pg18_version }}
+          - ${{ needs.params.outputs.pg19_version }}
     runs-on: ubuntu-22.04
     steps:
     - uses: actions/checkout@v2
@@ -64,7 +66,7 @@ jobs:
     - name: Install Protobuf
       run: |
         sudo apt-get update
-        sudo apt-get install -y protobuf-compiler libprotobuf-dev libprotoc-dev uuid-dev freetds-dev libsybdb5 freetds-common
+        sudo apt-get install -y bison flex protobuf-compiler libprotobuf-dev libprotoc-dev uuid-dev freetds-dev libsybdb5 freetds-common
     - name: Expose $PG_MAJOR to Github Env
       run: |
         echo "PG_MAJOR=$(echo '${{ matrix.pg_version }}' | jq -r .major)" >> $GITHUB_ENV
@@ -83,7 +85,7 @@ jobs:
 
   # ----------------------------------------------------------- build (IvorySQL)
   # IvorySQL is a PG fork; reuse build-synchdb.sh with TARGET_FLAVOR=ivorysql.
-  # 3.x=PG16-compat, 4.x=PG17-compat, 5.x=PG18-compat.
+  # 3.x=PG16-compat, 4.x=PG17-compat, 5.x=PG18-compat, 6.x=PG19-compat.
   build-ivorysql:
     needs: params
     name: Build for IvorySQL ${{ matrix.ivy.major }}
@@ -93,6 +95,7 @@ jobs:
           - { major: "3", tag: "IvorySQL_3.4" }
           - { major: "4", tag: "IvorySQL_4.6" }
           - { major: "5", tag: "IvorySQL_5.4" }
+          - { major: "6", tag: "IvorySQL_6.0" }
     runs-on: ubuntu-22.04
     env:
       TARGET_FLAVOR: ivorysql
@@ -128,7 +131,7 @@ jobs:
     - name: Install Protobuf
       run: |
         sudo apt-get update
-        sudo apt-get install -y protobuf-compiler libprotobuf-dev libprotoc-dev uuid-dev freetds-dev libsybdb5 freetds-common
+        sudo apt-get install -y bison flex protobuf-compiler libprotobuf-dev libprotoc-dev uuid-dev freetds-dev libsybdb5 freetds-common
     - name: Build
       run: "./ci/build-synchdb.sh"
       shell: bash
@@ -147,7 +150,7 @@ jobs:
       fail-fast: false
       matrix:
         source: [mysql, oracle, sqlserver, olr, postgres]
-        major: ["16", "17", "18"]
+        major: ["16", "17", "18", "19"]
     runs-on: ubuntu-22.04
     needs:
     - params
@@ -231,7 +234,7 @@ jobs:
         path: |-
           ./synchdb_testdir
 
-  # ----------------------------------------------------------- test (IvorySQL 4)
+  # ----------------------------------------------------------- test (IvorySQL)
   # Decoupled from the PG test job so a flaky IvorySQL build never blocks PG CI.
   test-synchdb-ivorysql:
     name: ${{ matrix.source }}-ivorysql${{ matrix.major }}
@@ -239,7 +242,7 @@ jobs:
       fail-fast: false
       matrix:
         source: [mysql, oracle, sqlserver, olr, postgres]
-        major: ["3", "4", "5"]
+        major: ["3", "4", "5", "6"]
     runs-on: ubuntu-22.04
     needs:
     - params

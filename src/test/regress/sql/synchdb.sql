@@ -5,6 +5,10 @@ WHERE relnamespace = current_schema()::regnamespace
   AND relname LIKE 'synchdb_%' AND relkind IN ('r', 'v')
 ORDER BY relname \g (format=unaligned)
 
+-- Exercise both hand-built tuple descriptors even when there are no workers.
+SELECT (SELECT count(*) FROM synchdb_state_view) AS states,
+       (SELECT count(*) FROM synchdb_genstats) AS stats \g (format=unaligned)
+
 -- FDW workflows use the server key and take no passphrase argument.
 SELECT oid::regprocedure AS fdw_function FROM pg_proc
 WHERE pronamespace = current_schema()::regnamespace

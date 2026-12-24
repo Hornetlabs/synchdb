@@ -89,14 +89,13 @@ ifdef USE_PGXS
 PG_CONFIG = pg_config
 PGXS := $(shell $(PG_CONFIG) --pgxs)
 include $(PGXS)
-PG_MAJOR := $(shell $(PG_CONFIG) --majorversion)
 else
 subdir = contrib/synchdb
 top_builddir = ../..
 include $(top_builddir)/src/Makefile.global
 include $(top_srcdir)/contrib/contrib-global.mk
-PG_MAJOR := $(MAJORVERSION)
 endif
+PG_MAJOR := $(MAJORVERSION)
 
 synchdb--1.0.sql: $(addprefix $(srcdir)/, $(SQL_SOURCES)) $(srcdir)/Makefile
 	cat $(addprefix $(srcdir)/, $(SQL_SOURCES)) > $@.tmp
@@ -157,18 +156,18 @@ install_dbz:
 
 oracle_parser:
 	@echo "building against pgmajor ${PG_MAJOR}"
-	 make -C src/backend/olr/oracle_parser${PG_MAJOR}
+	$(MAKE) -C src/backend/olr/oracle_parser${PG_MAJOR}
 
 clean_oracle_parser:
 	@echo "cleaning against pgmajor ${PG_MAJOR}"
-	make clean -C src/backend/olr/oracle_parser${PG_MAJOR}
+	$(MAKE) clean -C src/backend/olr/oracle_parser${PG_MAJOR}
 
 install_oracle_parser:
 	@echo "installing against pgmajor ${PG_MAJOR}"
-	make install -C src/backend/olr/oracle_parser${PG_MAJOR}
+	$(MAKE) install -C src/backend/olr/oracle_parser${PG_MAJOR}
 
 # SOURCE: source DB key  (mysql, sqlserver, oracle, oracle23ai, olr, postgres)
-# TARGET: target DB key  (pg16/pg17/pg18/ivorysql4/ivorysql5; inferred if empty)
+# TARGET: target DB key  (pg16-pg19 or ivorysql3-ivorysql6; inferred if empty)
 # TARGET_BIN: bin dir of the target's initdb/pg_ctl (else $SYNCHDB_TARGET_BIN, else PATH)
 # DB: legacy alias for SOURCE
 SOURCE ?= $(DB)

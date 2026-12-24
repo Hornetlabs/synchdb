@@ -31,6 +31,7 @@
 #include "synchdb/synchdb.h"
 #include "utils/builtins.h"
 #include "utils/jsonb.h"
+#include "storage/fd.h"
 #include "storage/ipc.h"
 #include "utils/datum.h"
 
@@ -303,6 +304,19 @@ spi_execute(const char * query, ConnectorType type)
 	return ret;
 }
 
+/* GetRelationIdentityOrPK returns a unique index. The event may only carry
+ * its key columns, so PG19 must not compare the entire row. */
+static bool
+find_tuple_by_identity(Relation rel, Oid idxoid, TupleTableSlot *searchslot,
+					   TupleTableSlot *localslot)
+{
+	return RelationFindReplTupleByIndex(rel, idxoid,
+#if SYNCHDB_PG_MAJOR_VERSION >= 1900
+										true,	/* skipduplicates */
+#endif
+										LockTupleExclusive, searchslot, localslot);
+}
+
 /*
  * synchdb_handle_insert - Custom handler for INSERT operations
  *
@@ -403,8 +417,7 @@ synchdb_handle_insert(List * colval, Oid tableoid, ConnectorType type, int natts
 			if (OidIsValid(idxoid))
 			{
 				localslot = table_slot_create(rel, &estate->es_tupleTable);
-				found = RelationFindReplTupleByIndex(rel, idxoid,
-						LockTupleExclusive, slot, localslot);
+				found = find_tuple_by_identity(rel, idxoid, slot, localslot);
 			}
 			else
 				elog(WARNING, "cannot de-duplicate SQL Server create event for relation %u without a primary key or replica identity",
@@ -567,9 +580,7 @@ synchdb_handle_update(List * colvalbefore, List * colvalafter, Oid tableoid, Con
 		if (OidIsValid(idxoid))
 		{
 			elog(DEBUG1, "attempt to find old tuple by index");
-			found = RelationFindReplTupleByIndex(rel, idxoid,
-												 LockTupleExclusive,
-												 remoteslot, localslot);
+			found = find_tuple_by_identity(rel, idxoid, remoteslot, localslot);
 		}
 		else
 		{
@@ -769,9 +780,7 @@ synchdb_handle_delete(List * colvalbefore, Oid tableoid, ConnectorType type, int
 		if (OidIsValid(idxoid))
 		{
 			elog(DEBUG1, "attempt to find old tuple by index");
-			found = RelationFindReplTupleByIndex(rel, idxoid,
-												 LockTupleExclusive,
-												 remoteslot, localslot);
+			found = find_tuple_by_identity(rel, idxoid, remoteslot, localslot);
 		}
 		else
 		{

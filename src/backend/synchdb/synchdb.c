@@ -40,6 +40,9 @@
 /* postgresql includes */
 #include "postmaster/bgworker.h"
 #include "postmaster/interrupt.h"
+#if SYNCHDB_PG_MAJOR_VERSION >= 1900
+#include "storage/dsm_registry.h"
+#endif
 #include "storage/procsignal.h"
 #include "storage/latch.h"
 #include "storage/lwlock.h"
@@ -55,6 +58,7 @@
 #include "executor/spi.h"
 #include "utils/snapmgr.h"
 #include "utils/builtins.h"
+#include "utils/lsyscache.h"
 #include "commands/dbcommands.h"
 
 PG_MODULE_MAGIC;
@@ -93,7 +97,8 @@ PG_FUNCTION_INFO_V1(synchdb_set_snapstats);
 PG_FUNCTION_INFO_V1(synchdb_set_dbz_loglevel);
 
 /* Global variables */
-SynchdbSharedState *sdb_state = NULL; /* Pointer to shared-memory state. */
+static SynchdbSharedState *sdb_state = NULL;
+static int num_connector_slots; /* Capacity at attachment, independent of SIGHUP. */
 int myConnectorId = -1;	/* Global index number to SynchdbSharedState in shared memory - global per worker */
 const char * g_eventStr = NULL;	/* global pointer to the JSON event currently working on */
 
@@ -244,7 +249,7 @@ has_running_connectors_for_db(const char *dbname, char *active_name, int active_
 		return false;
 
 	LWLockAcquire(&sdb_state->lock, LW_SHARED);
-	for (i = 0; i < synchdb_max_connector_workers; i++)
+	for (i = 0; i < num_connector_slots; i++)
 	{
 		ActiveConnectors *entry = &sdb_state->connectors[i];
 
@@ -1315,6 +1320,9 @@ synchdb_state_tupdesc(void)
 	TupleDescInitEntry(tupdesc, ++a, "err", TEXTOID, -1, 0);
 	TupleDescInitEntry(tupdesc, ++a, "last_dbz_offset", TEXTOID, -1, 0);
 
+#if SYNCHDB_PG_MAJOR_VERSION >= 1900
+	TupleDescFinalize(tupdesc);
+#endif
 	return BlessTupleDesc(tupdesc);
 }
 
@@ -1364,45 +1372,61 @@ synchdb_stats_tupdesc(void)
 	TupleDescInitEntry(tupdesc, ++a, "snapshot_begin_ts", INT8OID, -1, 0);
 	TupleDescInitEntry(tupdesc, ++a, "snapshot_end_ts", INT8OID, -1, 0);
 
+#if SYNCHDB_PG_MAJOR_VERSION >= 1900
+	TupleDescFinalize(tupdesc);
+#endif
 	return BlessTupleDesc(tupdesc);
 }
 
-/*
- * synchdb_init_shmem - Initialize or attach to synchdb shared memory
- *
- * Allocate and initialize synchdb related shared memory, if not already
- * done, and set up backend-local pointer to that state.
- */
+static void
+synchdb_init_slots(ActiveConnectors *slots)
+{
+	memset(slots, 0, sizeof(ActiveConnectors) * synchdb_max_connector_workers);
+	for (int i = 0; i < synchdb_max_connector_workers; i++)
+		slots[i].pid = InvalidPid;
+}
+
+#if SYNCHDB_PG_MAJOR_VERSION >= 1900
+static void
+synchdb_init_state(void *ptr, void *arg)
+{
+	SynchdbSharedState *state = ptr;
+
+	LWLockInitialize(&state->lock, LWLockNewTrancheId("synchdb"));
+	synchdb_init_slots(state->connectors);
+}
+#endif
+
 static void
 synchdb_init_shmem(void)
 {
-	bool found;
-	int i = 0;
+	bool		found;
+	Size		size;
+	SynchdbSharedState *state;
 
+	if (sdb_state)
+		return;
+
+	size = mul_size(sizeof(ActiveConnectors), synchdb_max_connector_workers);
+#if SYNCHDB_PG_MAJOR_VERSION >= 1900
+	/* The main shared memory segment has no guaranteed spare space. */
+	size = add_size(offsetof(SynchdbSharedState, connectors), size);
+	state = GetNamedDSMSegment("synchdb", size, synchdb_init_state, &found, NULL);
+#else
+	/* Keep the existing shared memory layout on older servers. */
 	LWLockAcquire(AddinShmemInitLock, LW_EXCLUSIVE);
-	sdb_state = ShmemInitStruct("synchdb",
-								sizeof(SynchdbSharedState),
-								&found);
+	state = ShmemInitStruct("synchdb", sizeof(SynchdbSharedState), &found);
 	if (!found)
-	{
-		/* First time through ... */
-		LWLockInitialize(&sdb_state->lock, LWLockNewTrancheId());
-	}
-	sdb_state->connectors =
-			ShmemInitStruct("synchdb_connectors",
-							sizeof(ActiveConnectors) * synchdb_max_connector_workers,
-							&found);
+		LWLockInitialize(&state->lock, LWLockNewTrancheId());
+	state->connectors = ShmemInitStruct("synchdb_connectors", size, &found);
 	if (!found)
-	{
-		for (i = 0; i < synchdb_max_connector_workers; i++)
-		{
-			sdb_state->connectors[i].pid = InvalidPid;
-			sdb_state->connectors[i].state = STATE_UNDEF;
-			sdb_state->connectors[i].type = TYPE_UNDEF;
-		}
-	}
+		synchdb_init_slots(state->connectors);
 	LWLockRelease(AddinShmemInitLock);
-	LWLockRegisterTranche(sdb_state->lock.tranche, "synchdb");
+	LWLockRegisterTranche(state->lock.tranche, "synchdb");
+#endif
+	/* Publish only after both the lock and the slots are available. */
+	num_connector_slots = synchdb_max_connector_workers;
+	sdb_state = state;
 }
 
 /*
@@ -1961,7 +1985,8 @@ setup_environment(ConnectorType * connectorType, ConnectionInfo *conninfo, char 
 
 	/* Initialize or attach to SynchDB shared memory and set cleanup handler */
 	synchdb_init_shmem();
-	on_shmem_exit(synchdb_detach_shmem, UInt32GetDatum(myConnectorId));
+	/* DSM mappings are detached before on_shmem_exit callbacks run. */
+	before_shmem_exit(synchdb_detach_shmem, UInt32GetDatum(myConnectorId));
 
 	/* Check if the worker is already running */
 	enginepid = get_shm_connector_pid(myConnectorId);
@@ -2934,7 +2959,7 @@ assign_connector_id(const char * name, const char * dstdb)
 	 * first, check if "name" has been used in one of the connector slots.
 	 * If yes, return its index
 	 */
-	for (i = 0; i < synchdb_max_connector_workers; i++)
+	for (i = 0; i < num_connector_slots; i++)
 	{
 		if (!strcasecmp(sdb_state->connectors[i].conninfo.name, name) &&
 			!strcasecmp(sdb_state->connectors[i].conninfo.dstdb, dstdb))
@@ -2944,7 +2969,7 @@ assign_connector_id(const char * name, const char * dstdb)
 	}
 
 	/* if not, find the next unnamed free slot */
-	for (i = 0; i < synchdb_max_connector_workers; i++)
+	for (i = 0; i < num_connector_slots; i++)
 	{
 		if (sdb_state->connectors[i].state == STATE_UNDEF &&
 				strlen(sdb_state->connectors[i].conninfo.name) == 0 &&
@@ -2955,7 +2980,7 @@ assign_connector_id(const char * name, const char * dstdb)
 	}
 
 	/* if not, find the next free slot */
-	for (i = 0; i < synchdb_max_connector_workers; i++)
+	for (i = 0; i < num_connector_slots; i++)
 	{
 		if (sdb_state->connectors[i].state == STATE_UNDEF)
 		{
@@ -2983,7 +3008,7 @@ get_shm_connector_id_by_name(const char * name, const char * dstdb)
 	if (!sdb_state)
 		return -1;
 
-	for (i = 0; i < synchdb_max_connector_workers; i++)
+	for (i = 0; i < num_connector_slots; i++)
 	{
 		if (!strcmp(sdb_state->connectors[i].conninfo.name, name) &&
 			!strcmp(sdb_state->connectors[i].conninfo.dstdb, dstdb))
@@ -5189,7 +5214,7 @@ synchdb_get_state(PG_FUNCTION_ARGS)
 	funcctx = SRF_PERCALL_SETUP();
 	idx = (int *)funcctx->user_fctx;
 
-	while (*idx < synchdb_max_connector_workers)
+	while (*idx < num_connector_slots)
 	{
 		Datum values[7];
 		bool nulls[7] = {0};
@@ -5263,7 +5288,7 @@ synchdb_get_stats(PG_FUNCTION_ARGS)
 	funcctx = SRF_PERCALL_SETUP();
 	idx = (int *)funcctx->user_fctx;
 
-	while (*idx < synchdb_max_connector_workers)
+	while (*idx < num_connector_slots)
 	{
 		Datum values[20];
 		bool nulls[20] = {0};
