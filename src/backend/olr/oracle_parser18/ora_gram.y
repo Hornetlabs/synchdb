@@ -55,7 +55,9 @@
 #include "ora_gramparse.h"
 #include "nodes/makefuncs.h"
 #include "nodes/nodeFuncs.h"
+#if PG_VERSION_NUM < 190000
 #include "nodes/nodetags_ext.h"
+#endif
 #include "parser/parser.h"
 #include "parser/scansup.h"
 #include "storage/lmgr.h"
@@ -74,8 +76,38 @@ int nls_length_semantics = NLS_LENGTH_BYTE;
 bool identifier_case_from_pg_dump = false;
 bool enable_case_switch = true;
 bool enable_emptystring_to_NULL = false;
-bool enable_canonical_mode = true;
+static bool enable_canonical_mode = true;
 int identifier_case_switch = INTERCHANGE;
+
+/* Only IvorySQL and the bundled PG18 nodes have these Oracle fields. */
+#if PG_VERSION_NUM < 190000 || defined(PACKAGE_IVORYSQL_VERSION)
+#define ORA_FIELD(assignment) assignment
+#else
+#define ORA_FIELD(assignment) ((void) 0)
+#endif
+
+static Node *
+makeClusterStmt(RangeVar *relation, char *indexname, List *params)
+{
+#if PG_VERSION_NUM >= 190000
+	RepackStmt *n = makeNode(RepackStmt);
+
+	n->command = REPACK_COMMAND_CLUSTER;
+	n->usingindex = true;
+	if (relation)
+	{
+		n->relation = makeNode(VacuumRelation);
+		n->relation->relation = relation;
+	}
+#else
+	ClusterStmt *n = makeNode(ClusterStmt);
+
+	n->relation = relation;
+#endif
+	n->indexname = indexname;
+	n->params = params;
+	return (Node *) n;
+}
 
 /*
  * Location tracking support.  Unlike bison's default, we only want
@@ -4234,7 +4266,7 @@ columnDef:	ColId Typename opt_column_storage opt_column_compression create_gener
 					n->fdwoptions = $5;
 					SplitColQualList($6, &n->constraints, &n->collClause,
 									 yyscanner);
-					n->is_invisible = $7;
+					ORA_FIELD(n->is_invisible = $7);
 					n->location = @1;
 					$$ = (Node *) n;
 				}
@@ -4256,7 +4288,7 @@ columnOptions:	ColId ColQualList column_invisible
 					n->collOid = InvalidOid;
 					SplitColQualList($2, &n->constraints, &n->collClause,
 									 yyscanner);
-					n->is_invisible = $3;
+					ORA_FIELD(n->is_invisible = $3);
 					n->location = @1;
 					$$ = (Node *) n;
 				}
@@ -9516,13 +9548,13 @@ func_type:	Typename								{ $$ = $1; }
 			| type_function_name attrs '%' ROWTYPE
 				{
 					$$ = makeTypeNameFromNameList(lcons(makeString($1), $2));
-					$$->row_type = true;
+					ORA_FIELD($$->row_type = true);
 					$$->location = @1;
 				}
 			| type_function_name '%' ROWTYPE
 				{
 					$$ = makeTypeNameFromNameList(list_make1(makeString($1)));
-					$$->row_type = true;
+					ORA_FIELD($$->row_type = true);
 					$$->location = @1;
 				}
 			| SETOF type_function_name attrs '%' TYPE_P
@@ -10308,7 +10340,11 @@ CreatePackageBodyStmt:
 				{
 					CreatePackageBodyStmt *n = makeNode(CreatePackageBodyStmt);
 					n->replace = $2;
+#if PG_VERSION_NUM >= 190000 && defined(PACKAGE_IVORYSQL_VERSION)
+					n->edition = $3 ? PACKAGE_BODY_EDITIONABLE : PACKAGE_BODY_NONEDITIONABLE;
+#else
 					n->editable = $3;
+#endif
 					n->pkgname = $6;
 					n->bodysrc = $9;
 					$$ = (Node *)n;
@@ -10370,7 +10406,7 @@ DoStmt: DO dostmt_opt_list
 				{
 					DoStmt *n = makeNode(DoStmt);
 					n->args = $2;
-					n->paramsmode = $4;
+					ORA_FIELD(n->paramsmode = $4);
 					determineLanguage(n->args);
 					$$ = (Node *)n;
 				}
@@ -12163,7 +12199,11 @@ AlterSubscriptionStmt:
 					AlterSubscriptionStmt *n =
 						makeNode(AlterSubscriptionStmt);
 
+#if PG_VERSION_NUM >= 190000
+					n->kind = ALTER_SUBSCRIPTION_REFRESH_PUBLICATION;
+#else
 					n->kind = ALTER_SUBSCRIPTION_REFRESH;
+#endif
 					n->subname = $3;
 					n->options = $6;
 					$$ = (Node *) n;
@@ -12592,7 +12632,7 @@ ViewStmt: CREATE OptTemp OptViewForce VIEW qualified_name opt_column_list opt_re
 					n->aliases = $6;
 					n->query = $9;
 					n->replace = false;
-					n->force = $3;
+					ORA_FIELD(n->force = $3);
 					n->options = $7;
 					n->withCheckOption = $10;
 					/*
@@ -12601,7 +12641,7 @@ ViewStmt: CREATE OptTemp OptViewForce VIEW qualified_name opt_column_list opt_re
 					 * parser tree.
 					 */
 					stmt_iteral = pnstrdup(pg_yyget_extra(yyscanner)->core_yy_extra.scanbuf + @1, yylloc - @1);
-					n->stmt_literal = psprintf("%s;", stmt_iteral);
+					ORA_FIELD(n->stmt_literal = psprintf("%s;", stmt_iteral));
 					pfree(stmt_iteral);
 					$$ = (Node *) n;
 				}
@@ -12616,7 +12656,7 @@ ViewStmt: CREATE OptTemp OptViewForce VIEW qualified_name opt_column_list opt_re
 					n->aliases = $8;
 					n->query = $11;
 					n->replace = true;
-					n->force = $5;
+					ORA_FIELD(n->force = $5);
 					n->options = $9;
 					n->withCheckOption = $12;
 					/*
@@ -12625,7 +12665,7 @@ ViewStmt: CREATE OptTemp OptViewForce VIEW qualified_name opt_column_list opt_re
 					 * parser tree.
 					 */
 					stmt_iteral = pnstrdup(pg_yyget_extra(yyscanner)->core_yy_extra.scanbuf + @1, yylloc - @1);
-					n->stmt_literal = psprintf("%s;", stmt_iteral);
+					ORA_FIELD(n->stmt_literal = psprintf("%s;", stmt_iteral));
 					pfree(stmt_iteral);
 					$$ = (Node *) n;
 				}
@@ -12639,8 +12679,8 @@ ViewStmt: CREATE OptTemp OptViewForce VIEW qualified_name opt_column_list opt_re
 					n->aliases = $7;
 					n->query = makeRecursiveViewSelect(n->view->relname, n->aliases, $11);
 					n->replace = false;
-					n->force = false;
-					n->stmt_literal = NULL;
+					ORA_FIELD(n->force = false);
+					ORA_FIELD(n->stmt_literal = NULL);
 					n->options = $9;
 					n->withCheckOption = $12;
 					if (n->withCheckOption != NO_CHECK_OPTION)
@@ -12660,8 +12700,8 @@ ViewStmt: CREATE OptTemp OptViewForce VIEW qualified_name opt_column_list opt_re
 					n->aliases = $9;
 					n->query = makeRecursiveViewSelect(n->view->relname, n->aliases, $13);
 					n->replace = true;
-					n->force = false;
-					n->stmt_literal= NULL;
+					ORA_FIELD(n->force = false);
+					ORA_FIELD(n->stmt_literal= NULL);
 					n->options = $11;
 					n->withCheckOption = $14;
 					if (n->withCheckOption != NO_CHECK_OPTION)
@@ -13166,47 +13206,23 @@ CreateConversionStmt:
 ClusterStmt:
 			CLUSTER opt_verbose qualified_name cluster_index_specification
 				{
-					ClusterStmt *n = makeNode(ClusterStmt);
-
-					n->relation = $3;
-					n->indexname = $4;
-					n->params = NIL;
-					if ($2)
-						n->params = lappend(n->params, makeDefElem("verbose", NULL, @2));
-					$$ = (Node *) n;
+					$$ = makeClusterStmt($3, $4,
+						$2 ? list_make1(makeDefElem("verbose", NULL, @2)) : NIL);
 				}
-
 			| CLUSTER '(' utility_option_list ')' qualified_name cluster_index_specification
 				{
-					ClusterStmt *n = makeNode(ClusterStmt);
-
-					n->relation = $5;
-					n->indexname = $6;
-					n->params = $3;
-					$$ = (Node *) n;
+					$$ = makeClusterStmt($5, $6, $3);
 				}
 			| CLUSTER opt_verbose
 				{
-					ClusterStmt *n = makeNode(ClusterStmt);
-
-					n->relation = NULL;
-					n->indexname = NULL;
-					n->params = NIL;
-					if ($2)
-						n->params = lappend(n->params, makeDefElem("verbose", NULL, @2));
-					$$ = (Node *) n;
+					$$ = makeClusterStmt(NULL, NULL,
+						$2 ? list_make1(makeDefElem("verbose", NULL, @2)) : NIL);
 				}
 			/* kept for pre-8.3 compatibility */
 			| CLUSTER opt_verbose name ON qualified_name
 				{
-					ClusterStmt *n = makeNode(ClusterStmt);
-
-					n->relation = $5;
-					n->indexname = $3;
-					n->params = NIL;
-					if ($2)
-						n->params = lappend(n->params, makeDefElem("verbose", NULL, @2));
-					$$ = (Node *) n;
+					$$ = makeClusterStmt($5, $3,
+						$2 ? list_make1(makeDefElem("verbose", NULL, @2)) : NIL);
 				}
 		;
 
@@ -13955,7 +13971,7 @@ merge_update:
 
 					n->targetList = $3;
 					n->condition = $4;
-					n->update_delete = $5;
+					ORA_FIELD(n->update_delete = $5);
 
 					$$ = n;
 				}
@@ -14834,7 +14850,7 @@ values_clause:
 					SelectStmt *n = makeNode(SelectStmt);
 
 					n->valuesLists = list_make1($3);
-					n->valuesIsrow = false;
+					ORA_FIELD(n->valuesIsrow = false);
 					$$ = (Node *) n;
 				}
 			| values_clause ',' '(' expr_list ')'
@@ -14842,7 +14858,7 @@ values_clause:
 					SelectStmt *n = (SelectStmt *) $1;
 
 					n->valuesLists = lappend(n->valuesLists, $4);
-					n->valuesIsrow = false;
+					ORA_FIELD(n->valuesIsrow = false);
 					$$ = (Node *) n;
 				}
 		;
@@ -14852,7 +14868,7 @@ values_clause_no_parens:
 				{
 					SelectStmt *n = makeNode(SelectStmt);
 					n->valuesLists = list_make1(list_make1($2));
-					n->valuesIsrow = true;
+					ORA_FIELD(n->valuesIsrow = true);
 					$$ = (Node *) n;
 				}
 		;
@@ -17585,7 +17601,11 @@ a_expr:		c_expr									{ $$ = $1; }
 				{
 					JsonFormat *format = makeJsonFormat(JS_FORMAT_DEFAULT, JS_ENC_DEFAULT, -1);
 
+#if PG_VERSION_NUM >= 190000
+					$$ = makeJsonIsPredicate($1, format, $3, $4, InvalidOid, @1);
+#else
 					$$ = makeJsonIsPredicate($1, format, $3, $4, @1);
+#endif
 				}
 			/*
 			 * Required by SQL/JSON, but there are conflicts
@@ -17603,7 +17623,11 @@ a_expr:		c_expr									{ $$ = $1; }
 				{
 					JsonFormat *format = makeJsonFormat(JS_FORMAT_DEFAULT, JS_ENC_DEFAULT, -1);
 
+#if PG_VERSION_NUM >= 190000
+					$$ = makeNotExpr(makeJsonIsPredicate($1, format, $4, $5, InvalidOid, @1), @1);
+#else
 					$$ = makeNotExpr(makeJsonIsPredicate($1, format, $4, $5, @1), @1);
+#endif
 				}
 			/*
 			 * Required by SQL/JSON, but there are conflicts
@@ -19234,7 +19258,7 @@ case_expr:	CASE case_arg when_clause_list case_default END_P
 					c->args = $3;
 					c->defresult = (Expr *) $4;
 					c->location = @1;
-					c->is_decode = false;
+					ORA_FIELD(c->is_decode = false);
 					$$ = (Node *) c;
 				}
 			| DECODE '(' expr_list ')'
@@ -19270,7 +19294,7 @@ case_expr:	CASE case_arg when_clause_list case_default END_P
 							CaseWhen *w = makeNode(CaseWhen);
 
 							w->expr = (Expr *) lfirst(cell);
-							w->orig_expr = copyObject(w->expr);
+							ORA_FIELD(w->orig_expr = copyObject(w->expr));
 							cell = lnext(pars_list, cell);
 							w->result = (Expr *) lfirst(cell);
 							cell = lnext(pars_list, cell);
@@ -19284,7 +19308,7 @@ case_expr:	CASE case_arg when_clause_list case_default END_P
 						else
 							c->defresult = NULL;
 						c->location = @1;
-						c->is_decode = true;
+						ORA_FIELD(c->is_decode = true);
 
 						res = makeNode(ResTarget);
 						res->name = pstrdup($1);

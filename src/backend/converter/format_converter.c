@@ -30,8 +30,10 @@
 #include "utils/jsonb.h"
 #include "utils/builtins.h"
 #include "catalog/namespace.h"
+#include "catalog/pg_type.h"
 #include "utils/lsyscache.h"
 #include "utils/rel.h"
+#include "access/htup_details.h"
 #include "access/table.h"
 #include <time.h>
 #include <sys/time.h>
@@ -4379,7 +4381,7 @@ fc_load_objmap(const char * name, ConnectorType connectorType)
 bool
 find_exact_string_match(const char * line, const char * wordtofind)
 {
-	char * p = strstr(line, wordtofind);
+	const char *p = strstr(line, wordtofind);
 	if ((p == line) || (p != NULL && !isalnum((unsigned char)p[-1])))
 	{
 		p += strlen(wordtofind);

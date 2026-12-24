@@ -25,6 +25,7 @@ basedir="$(pwd)"
 function build_synchdb()
 {
 	local srcdir repo branch prefix installdir artifact pgconfig
+	local mysql_tag=REL-2_9_3 tds_tag=v2.0.5 oracle_tag=ORACLE_FDW_2_8_0
 
 	if [ "$TARGET_FLAVOR" = "ivorysql" ]; then
 		IVORYSQL_TAG=${IVORYSQL_TAG:?please provide the IvorySQL git tag, e.g. IvorySQL_4.6}
@@ -51,10 +52,22 @@ function build_synchdb()
 	pgconfig="${prefix}/bin/pg_config"
 	mkdir -p "$prefix"
 
+	# These releases support the PG19 varlena and signal handler APIs.
+	if [[ "$TARGET_FLAVOR" == postgres && "$PG_MAJOR" == 19 ||
+		  "$TARGET_FLAVOR" == ivorysql && "$IVORYSQL_MAJOR" == 6 ]]; then
+		mysql_tag=REL-2_10_0
+		tds_tag=v2.0.6
+		oracle_tag=ORACLE_FDW_2_9_0
+	fi
+
 	# ---- core server (PostgreSQL or IvorySQL) ----
 	git clone "$repo" --branch "$branch" "$srcdir"
 	(
 		cd "$srcdir"
+		# IvorySQL 6.0's scheduler declarations require pre-C23 pg_noreturn.
+		if [[ "$TARGET_FLAVOR" == ivorysql && "$IVORYSQL_MAJOR" == 6 ]]; then
+			export CFLAGS="${CFLAGS:--O2} -std=gnu17"
+		fi
 		./configure --prefix="${prefix}" \
 			--enable-cassert \
 			--enable-rpath \
@@ -82,7 +95,7 @@ function build_synchdb()
 	# TODO: currently build under IvorySQL 5.4 will failed: ExecTypeFromTL
 	# ---- mysql_fdw (FDW-based MySQL snapshot) ----
 	if [ "$TARGET_FLAVOR" != "ivorysql" ] || [ "$IVORYSQL_MAJOR" != "5" ]; then
-		git clone https://github.com/EnterpriseDB/mysql_fdw.git --branch REL-2_9_3 "${srcdir}/contrib/mysql_fdw"
+		git clone https://github.com/EnterpriseDB/mysql_fdw.git --branch "$mysql_tag" "${srcdir}/contrib/mysql_fdw"
 		(
 			cd "${srcdir}/contrib/mysql_fdw"
 			make PG_CONFIG="${pgconfig}"
@@ -92,7 +105,7 @@ function build_synchdb()
 
 	# ---- tds_fdw (FDW-based SQL Server snapshot) ----
 	# Requires FreeTDS dev headers (freetds-dev / libsybdb5 on Debian/Ubuntu).
-	git clone https://github.com/tds-fdw/tds_fdw.git --branch v2.0.5 "${srcdir}/contrib/tds_fdw"
+	git clone https://github.com/tds-fdw/tds_fdw.git --branch "$tds_tag" "${srcdir}/contrib/tds_fdw"
 	(
 		cd "${srcdir}/contrib/tds_fdw"
 		make USE_PGXS=1 PG_CONFIG="${pgconfig}"
@@ -110,7 +123,7 @@ function build_synchdb()
 	)
 
 	# ---- oracle_fdw (FDW-based Oracle/OLR snapshot) ----
-	git clone https://github.com/laurenz/oracle_fdw.git --branch ORACLE_FDW_2_8_0 "${srcdir}/contrib/oracle_fdw"
+	git clone https://github.com/laurenz/oracle_fdw.git --branch "$oracle_tag" "${srcdir}/contrib/oracle_fdw"
 	(
 		cd "${srcdir}/contrib/oracle_fdw"
 		sed -i -e 's|FIND_INCLUDE := $(wildcard /usr/include/oracle/\*/client64 /usr/include/oracle/\*/client)|FIND_INCLUDE := $(wildcard /usr/include/oracle/*/client64 /usr/include/oracle/*/client $(OCI_INC_DIR))|' \

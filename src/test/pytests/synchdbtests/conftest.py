@@ -1,7 +1,10 @@
 import os
+import re
+import shutil
 import subprocess
 import time
-import shutil
+from pathlib import Path
+
 import psycopg2
 import pytest
 
@@ -54,9 +57,11 @@ class Target:
         "pg16":      ("postgresql", "16", "16"),
         "pg17":      ("postgresql", "17", "17"),
         "pg18":      ("postgresql", "18", "18"),
+        "pg19":      ("postgresql", "19", "19"),
         "ivorysql3": ("ivorysql",   "3",  "16"),
         "ivorysql4": ("ivorysql",   "4",  "17"),
         "ivorysql5": ("ivorysql",   "5",  "18"),
+        "ivorysql6": ("ivorysql",   "6",  "19"),
     }
 
     def __init__(self, key: str):
@@ -157,20 +162,33 @@ def _pg_config(bin_dir, *args) -> str:
 
 
 def _infer_target_key(bin_dir) -> str:
-    """Derive a Target key from pg_config when --target is not given.
-
-    Detects IvorySQL from `pg_config --version` so a PATH-only local run
-    still pins pg-compatible mode.  Falls back to a valid key on any error.
-    """
+    """IvorySQL 6 reports PostgreSQL 19.0 in pg_config --version."""
     try:
         version = _pg_config(bin_dir, "--version")
-        major   = _pg_config(bin_dir, "--majorversion")
-    except Exception:
+    except (OSError, subprocess.CalledProcessError):
         return "pg17"
-    if "ivorysql" in version.lower():
-        return {"16": "ivorysql3", "17": "ivorysql4", "18": "ivorysql5"}.get(major, "ivorysql4")
-    key = f"pg{major}"
-    return key if key in Target._REGISTRY else "pg17"
+
+    branded = re.search(r"IvorySQL\s+(\d+)", version, re.I)
+    if branded and f"ivorysql{branded[1]}" in Target._REGISTRY:
+        return f"ivorysql{branded[1]}"
+
+    match = re.search(r"PostgreSQL\s+(\d+)", version, re.I)
+    if not match:
+        return "pg17"
+    major = match[1]
+    ivory = "ivorysql" in version.lower()
+    if not ivory:
+        try:
+            sharedir = Path(_pg_config(bin_dir, "--sharedir"))
+            ivory = (sharedir / "ivorysql.conf.sample").is_file()
+        except (OSError, subprocess.CalledProcessError):
+            pass  # Still use the detected PostgreSQL major.
+
+    flavor = "ivorysql" if ivory else "postgresql"
+    for key, (vendor, _, compat) in Target._REGISTRY.items():
+        if vendor == flavor and compat == major:
+            return key
+    return "ivorysql4" if ivory else "pg17"
 
 
 # ---------------------------------------------------------------------------
@@ -184,7 +202,7 @@ def pytest_addoption(parser):
     )
     parser.addoption(
         "--target", action="store", default=None,
-        help="target DB: pg16/pg17/pg18/ivorysql3/ivorysql4/ivorysql5 "
+        help=f"target DB: {'/'.join(Target._REGISTRY)} "
              "(inferred from pg_config if omitted)",
     )
     parser.addoption(

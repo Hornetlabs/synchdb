@@ -473,7 +473,12 @@ typedef struct _ActiveConnectors
 typedef struct _SynchdbSharedState
 {
 	LWLock		lock;		/* mutual exclusion */
-	ActiveConnectors * connectors;
+#if SYNCHDB_PG_MAJOR_VERSION >= 1900
+	/* DSM can be mapped at a different address in every backend. */
+	ActiveConnectors connectors[FLEXIBLE_ARRAY_MEMBER];
+#else
+	ActiveConnectors *connectors;
+#endif
 } SynchdbSharedState;
 
 typedef struct _ObjectMap

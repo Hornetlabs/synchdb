@@ -1451,8 +1451,14 @@ ora_scanner_init(const char *str,
 	yyext->keyword_tokens = keyword_tokens;
 
 	yyext->backslash_quote = backslash_quote;
+#if PG_VERSION_NUM >= 190000
+	/* PG19 only supports standard-conforming ordinary string literals. */
+	yyext->escape_string_warning = false;
+	yyext->standard_conforming_strings = true;
+#else
 	yyext->escape_string_warning = escape_string_warning;
 	yyext->standard_conforming_strings = standard_conforming_strings;
+#endif
 
 	/*
 	 * Make a scan buffer with special termination needed by flex.
